@@ -1,3 +1,19 @@
+#include "terminal.hpp"
+#include <functional>
+#include <memory>
+#include <QCheckBox>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontDialog>
+#include <QFormLayout>
+#include <QHash>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QStyle>
+#include <QStyleFactory>
+#include <QTreeWidget>
 #include <QLabel>
 #include <QAbstractItemView>
 #include <QCompleter>
@@ -206,7 +222,7 @@ class Editor : public QPlainTextEdit {
 public:
     Editor(const QString &text, QWidget *parent) : QPlainTextEdit(text, parent) {
         auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-        font.setPointSize(12);
+        font.setPointSize(14);
         setFont(font);
         setLineWrapMode(QPlainTextEdit::NoWrap);
         setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
@@ -247,6 +263,15 @@ public:
         document()->setDefaultTextOption(option);
         viewport()->update();
     }
+
+    void applyFont(QFont font) {
+        font.setPointSize(qMax(6, font.pointSize() + zoom));
+        setFont(font);
+        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
+        updateGutter();
+    }
+
+    void refreshSyntax() { highlighter->rehighlight(); markLine(); }
 
     int zoom = 0;
 
@@ -401,9 +426,167 @@ public:
 
 struct Project { QString file; QString name; QString root; };
 
+class OutlineClient : public QObject {
+public:
+    explicit OutlineClient(QObject *parent) : QObject(parent) {
+        connect(&process, &QProcess::readyReadStandardOutput, this, [this] { read(); });
+        connect(&process, &QProcess::readyReadStandardError, this, [this] { process.readAllStandardError(); });
+        connect(&process, &QProcess::started, this, [this] {
+            send("initialize", {{"processId", qint64(QCoreApplication::applicationPid())},
+                {"rootUri", QUrl::fromLocalFile(root).toString()},
+                {"workspaceFolders", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},
+                    {"name", QFileInfo(root).fileName()}}}},
+                {"capabilities", QJsonObject{{"general", QJsonObject{{"positionEncodings", QJsonArray{"utf-16"}}}},
+                    {"textDocument", QJsonObject{{"documentSymbol", QJsonObject{{"hierarchicalDocumentSymbolSupport", true}}}}}}}}, 1);
+        });
+        connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (!stopping && error == QProcess::FailedToStart) status(process.errorString());
+        });
+        connect(&process, &QProcess::finished, this, [this] {
+            ready = false;
+            if (!stopping) status(tr("Language server stopped."));
+        });
+        debounce.setSingleShot(true);
+        debounce.setInterval(280);
+        connect(&debounce, &QTimer::timeout, this, [this] { synchronize(); });
+    }
+    ~OutlineClient() override { stop(); }
+    void start(const QString &program, const QStringList &arguments, const QString &directory) {
+        stop();
+        root = directory;
+        readBuffer.clear();
+        requestRevision.clear();
+        stopping = false;
+        process.setWorkingDirectory(directory);
+        process.start(program, arguments);
+    }
+    void stop() {
+        stopping = true;
+        debounce.stop();
+        if (process.state() != QProcess::NotRunning) {
+            if (ready) {
+                send("shutdown", {}, 2);
+                process.waitForBytesWritten(100);
+                process.waitForFinished(120);
+            }
+            if (process.state() != QProcess::NotRunning) {
+                process.kill();
+                process.waitForFinished(500);
+            }
+        }
+        ready = false;
+        currentUri.clear();
+        openUri.clear();
+    }
+    bool running() const { return process.state() != QProcess::NotRunning; }
+    void update(const QString &file, const QString &kind, const QString &text) {
+        currentUri = file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(QUrl::FullyEncoded);
+        language = kind;
+        source = text;
+        ++revision;
+        if (ready) debounce.start();
+    }
+    std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {};
+    std::function<void(const QString &)> status = [](const QString &) {};
+
+private:
+    QProcess process;
+    QTimer debounce;
+    QByteArray readBuffer;
+    QString root, currentUri, openUri, language, source;
+    bool ready = false, stopping = false;
+    int version = 0, requestId = 10, revision = 0;
+    QHash<int, int> requestRevision;
+
+    void send(const QString &method, const QJsonObject &params, int id = 0) {
+        QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}};
+        if (method != "shutdown" && method != "exit") message.insert("params", params);
+        if (id) message.insert("id", id);
+        write(message);
+    }
+    void write(const QJsonObject &message) {
+        const auto packet = QJsonDocument(message).toJson(QJsonDocument::Compact);
+        process.write("Content-Length: " + QByteArray::number(packet.size()) + "\r\n\r\n" + packet);
+    }
+    void synchronize() {
+        if (openUri != currentUri) {
+            if (!openUri.isEmpty()) send("textDocument/didClose", {{"textDocument", QJsonObject{{"uri", openUri}}}});
+            openUri = currentUri;
+            version = 0;
+            if (!openUri.isEmpty()) send("textDocument/didOpen", {{"textDocument",
+                QJsonObject{{"uri", openUri}, {"languageId", language}, {"version", ++version}, {"text", source}}}});
+        } else if (!openUri.isEmpty()) {
+            send("textDocument/didChange", {{"textDocument", QJsonObject{{"uri", openUri}, {"version", ++version}}},
+                {"contentChanges", QJsonArray{QJsonObject{{"text", source}}}}});
+        }
+        if (openUri.isEmpty()) return;
+        if (requestRevision.size() > 64) requestRevision.clear();
+        requestRevision.insert(++requestId, revision);
+        send("textDocument/documentSymbol", {{"textDocument", QJsonObject{{"uri", openUri}}}}, requestId);
+    }
+    void read() {
+        readBuffer += process.readAllStandardOutput();
+        while (!readBuffer.isEmpty()) {
+            const auto delimiter = readBuffer.indexOf("\r\n\r\n");
+            if (delimiter < 0) {
+                if (readBuffer.size() > 8192) { process.kill(); readBuffer.clear(); }
+                return;
+            }
+            qsizetype size = -1;
+            for (const auto &line : readBuffer.left(delimiter).split('\n')) {
+                if (line.toLower().startsWith("content-length:")) {
+                    bool valid;
+                    size = line.mid(15).trimmed().toLongLong(&valid);
+                    if (!valid) size = -1;
+                }
+            }
+            if (size < 0 || size > 16 * 1024 * 1024) { process.kill(); readBuffer.clear(); return; }
+            const auto start = delimiter + 4;
+            if (readBuffer.size() - start < size) return;
+            const auto result = QJsonDocument::fromJson(readBuffer.mid(start, size)).object();
+            readBuffer.remove(0, start + size);
+            receive(result);
+        }
+    }
+    void receive(const QJsonObject &response) {
+        const auto id = response.value("id");
+        const auto method = response.value("method").toString();
+        if (!method.isEmpty() && !id.isUndefined()) {
+            QJsonObject reply{{"jsonrpc", "2.0"}, {"id", id}};
+            if (method == "workspace/configuration") {
+                QJsonArray config;
+                const auto items = response.value("params").toObject().value("items").toArray();
+                for (qsizetype i = 0; i < items.size(); ++i) config.append(QJsonValue::Null);
+                reply.insert("result", config);
+            } else if (method == "workspace/workspaceFolders") {
+                reply.insert("result", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},
+                    {"name", QFileInfo(root).fileName()}}});
+            } else reply.insert("error", QJsonObject{{"code", -32601}, {"message", "Unsupported client request"}});
+            write(reply);
+            return;
+        }
+        if (!method.isEmpty()) return;
+        if (id.toInt() == 1) {
+            if (response.contains("error")) { status(tr("Language server initialization failed.")); return; }
+            ready = true;
+            send("initialized", {});
+            status(tr("Language server ready"));
+            synchronize();
+        } else if (id.toInt() == 2 && stopping) {
+            send("exit", {});
+        } else if (requestRevision.contains(id.toInt()) && requestRevision.take(id.toInt()) == revision) {
+            if (response.contains("error")) status(tr("The language server could not return document symbols."));
+            else symbols(response.value("result").toArray());
+        }
+    }
+};
+
 class Window : public QMainWindow {
 public:
-    Window() {
+    Window() : outline(this) {
+        defaultFont = qApp->font();
+        defaultStyle = qApp->style()->objectName();
+        defaultPalette = qApp->palette();
         resize(1130, 760);
         setWindowTitle(QStringLiteral("MyEd Native"));
         setCentralWidget(&tabs);
@@ -414,6 +597,7 @@ public:
             syncConsole();
             updateTitle();
             updateEditorStatus();
+            refreshOutline();
         });
         tree.setModel(&model);
         model.setReadOnly(true);
@@ -423,11 +607,23 @@ public:
             if (!model.isDir(index)) openFile(model.filePath(index));
         });
         auto *folders = dock(tr("Files"), &tree, Qt::LeftDockWidgetArea);
-        folders->hide();
+        folders->setObjectName("Files");
         folderDock = folders;
         auto *projectsDock = dock(tr("Projects"), &projectsView, Qt::LeftDockWidgetArea);
+        projectsDock->setObjectName("Projects");
+        symbols.setHeaderLabels({tr("Name"), tr("Kind")});
+        auto *symbolsDock = dock(tr("Code Explorer"), &symbols, Qt::LeftDockWidgetArea);
+        symbolsDock->setObjectName("CodeExplorer");
+        connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
+        outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); };
+        outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
+        resizeDocks({folders}, {260}, Qt::Horizontal);
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
-        terminalDock = dock(tr("Command Console"), &console, Qt::BottomDockWidgetArea);
+        terminalDock = dock(tr("Terminal"), &terminal, Qt::BottomDockWidgetArea);
+        auto *consoleDock = dock(tr("Task Console"), &console, Qt::BottomDockWidgetArea);
+        consoleDock->setObjectName("TaskConsole");
+        consoleDock->hide();
+        terminalDock->setObjectName("Terminal");
         terminalDock->hide();
 
         auto *file = menuBar()->addMenu(tr("&File"));
@@ -443,21 +639,22 @@ public:
         auto *edit = menuBar()->addMenu(tr("&Edit"));
         edit->addAction(tr("Undo"), QKeySequence::Undo, this, [this] { if (current()) current()->source->undo(); });
         edit->addAction(tr("Redo"), QKeySequence::Redo, this, [this] { if (current()) current()->source->redo(); });
-        edit->addAction(tr("Find…"), QKeySequence::Find, this, [this] {
-            if (!current()) return;
-            bool accepted = false;
-            const auto query = QInputDialog::getText(this, tr("Find"), tr("Text to find"),
-                QLineEdit::Normal, searchText, &accepted);
-            if (accepted && !query.isEmpty()) { searchText = query; findNext(); }
-        });
+        edit->addAction(tr("Find…"), QKeySequence::Find, this, [this] { showFind(); });
         edit->addAction(tr("Find next"), QKeySequence::FindNext, this, [this] { findNext(); });
+        edit->addAction(tr("Find previous"), QKeySequence::FindPrevious, this, [this] { findNext(true); });
+        edit->addAction(tr("Preferences…"), this, [this] { preferences(); });
         auto *work = menuBar()->addMenu(tr("&Workspace"));
         work->addAction(tr("Open Folder…"), this, [this] {
             const auto path = QFileDialog::getExistingDirectory(this, tr("Open Folder"));
-            if (!path.isEmpty()) { standaloneFolder = path; updateContext(); }
+            if (!path.isEmpty()) { standaloneFolder = path; updateContext(); folderDock->show(); }
         });
         closeFolderAction = work->addAction(tr("Close Folder"), this, [this] { closeFolder(); });
         work->addSeparator();
+        work->addAction(tr("Create Workspace…"), this, [this] { saveWorkspace(true); });
+        work->addAction(tr("Save Workspace"), this, [this] { saveWorkspace(); });
+        work->addAction(tr("Edit Workspace Definition"), this, [this] { if (!workspace.isEmpty()) openFile(workspace); });
+        work->addAction(tr("Create Project…"), this, [this] { createProject(); });
+        work->addAction(tr("Save Project…"), this, [this] { saveProject(); });
         work->addAction(tr("Open Workspace…"), this, [this] {
             const auto path = QFileDialog::getOpenFileName(this, tr("Open Workspace"), {}, tr("MyEd Workspace (*.edw)"));
             if (!path.isEmpty()) loadWorkspace(path);
@@ -481,6 +678,16 @@ public:
         auto *view = menuBar()->addMenu(tr("&View"));
         view->addAction(folders->toggleViewAction());
         view->addAction(projectsDock->toggleViewAction());
+        view->addAction(symbolsDock->toggleViewAction());
+        view->addAction(terminalDock->toggleViewAction());
+        auto *layouts = view->addMenu(tr("Layouts"));
+        layouts->addAction(tr("Create or save layout…"), this, [this] { saveLayout(); });
+        layouts->addAction(tr("Open saved layout…"), this, [this] { openLayout(); });
+        layouts->addAction(tr("Restore default layout"), this, [this] { restoreState(defaultLayout, 1); });
+        auto *ui = view->addMenu(tr("Interface zoom"));
+        ui->addAction(tr("Zoom in"), QKeySequence("Ctrl+Alt++"), this, [this] { zoomUi(1); });
+        ui->addAction(tr("Zoom out"), QKeySequence("Ctrl+Alt+-"), this, [this] { zoomUi(-1); });
+        ui->addAction(tr("Reset"), QKeySequence("Ctrl+Alt+0"), this, [this] { zoomUi(0); });
         view->addAction(tr("Source"), this, [this] { setMode(true, false); });
         view->addAction(tr("Document Preview"), this, [this] { setMode(false, true); });
         view->addAction(tr("Source + Preview"), this, [this] { setMode(true, true); });
@@ -497,21 +704,33 @@ public:
                     if (!doc->canPreview()) setMode(true, false);
                     else if (!doc->preview->isHidden()) doc->refresh();
                     updateEditorStatus();
+                    refreshOutline();
                 }
             });
         }
         view->addAction(tr("Increase editor text"), QKeySequence::ZoomIn, this, [this] { if (current()) current()->source->adjustZoom(1); });
         view->addAction(tr("Decrease editor text"), QKeySequence::ZoomOut, this, [this] { if (current()) current()->source->adjustZoom(-1); });
+        auto *development = menuBar()->addMenu(tr("&Development"));
+        development->addAction(tr("Start language server"), this, [this] { startLanguageServer();  });
+        development->addAction(tr("Configure language server command…"), this, [this] { configureServer(); });
+        development->addAction(tr("Stop language server"), this, [this] { outline.stop(); symbols.clear(); });
         auto *tools = menuBar()->addMenu(tr("&Terminal"));
         tools->addAction(tr("Open Terminal"), this, [this] {
             syncConsole();
             terminalDock->show();
+            terminal.activate();
+        });
+        tools->addAction(tr("Open Task Console"), this, [this, consoleDock] {
+            consoleDock->show();
             console.focusInput();
         });
-        tools->addAction(tr("Stop Command"), this, [this] { console.stop(); });
-        tools->addAction(tr("Close Terminal"), this, [this] { console.stop(); terminalDock->hide(); });
+        tools->addAction(tr("Stop Task Command"), this, [this] { console.stop(); });
+        tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
         statusBar()->addPermanentWidget(&editorStatus);
         addDocument({}, {});
+        defaultLayout = saveState(1);
+        applyStyle();
+        applyAppearance();
     }
 
     void restoreSession() {
@@ -535,6 +754,7 @@ public:
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
+        restoreState(settings.value("dockState").toByteArray(), 1);
     }
 
     void closeFolder() {
@@ -608,6 +828,7 @@ protected:
             if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
+        settings.setValue("dockState", saveState(1));
         settings.setValue("folder", standaloneFolder);
         settings.setValue("workspace", workspace);
         QStringList savedPaths;
@@ -624,6 +845,8 @@ protected:
         settings.setValue("projects", projectPaths);
         settings.setValue("activeTab", selected);
         console.stop();
+        outline.stop();
+        terminal.closeAll();
         event->accept();
     }
 
@@ -633,6 +856,7 @@ private:
     QFileSystemModel model;
     QListWidget projectsView;
     CommandConsole console;
+    TerminalPanel terminal;
     QDockWidget *folderDock;
     QDockWidget *terminalDock;
     QAction *closeFolderAction = nullptr;
@@ -643,20 +867,387 @@ private:
     QString standaloneFolder;
     QString activeRoot;
     QLabel editorStatus;
-    QString searchText;
+    QDialog *searchDock = nullptr;
+    QLineEdit *queryEdit = nullptr;
+    QCheckBox *caseCheck = nullptr, *wordCheck = nullptr, *regexCheck = nullptr;
+    QLabel *searchFeedback = nullptr;
+    QTreeWidget symbols;
+    OutlineClient outline;
+    QString outlineKind;
+    QPalette defaultPalette;
+    QFont defaultFont;
+    QString defaultStyle;
+    QByteArray defaultLayout;
 
-    void findNext() {
-        auto *doc = current();
-        if (!doc || searchText.isEmpty()) return;
-        doc->source->setFocus();
-        auto *editor = doc->source;
-        const auto start = editor->textCursor();
-        if (editor->find(searchText)) return;
-        editor->moveCursor(QTextCursor::Start);
-        if (!editor->find(searchText)) {
-            editor->setTextCursor(start);
-            statusBar()->showMessage(tr("Text not found"), 2500);
+    void applyAppearance() {
+        QSettings settings;
+        const auto theme = settings.value("preferences/theme", "System").toString();
+        QPalette palette = defaultPalette;
+        if (theme == "Light") {
+            palette.setColor(QPalette::Window, QColor("#f1f1f1"));
+            palette.setColor(QPalette::Base, Qt::white);
+            palette.setColor(QPalette::AlternateBase, QColor("#e9edf1"));
+            palette.setColor(QPalette::Button, QColor("#e7e7e7"));
+            for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText})
+                palette.setColor(role, QColor("#202020"));
+            palette.setColor(QPalette::Highlight, QColor("#295eaa"));
+            palette.setColor(QPalette::HighlightedText, Qt::white);
+            palette.setColor(QPalette::PlaceholderText, QColor("#596573"));
         }
+        if (theme == "Dark") {
+            palette.setColor(QPalette::Window, QColor("#232323"));
+            palette.setColor(QPalette::Base, QColor("#191919"));
+            palette.setColor(QPalette::AlternateBase, QColor("#282828"));
+            palette.setColor(QPalette::Button, QColor("#303030"));
+            for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText,
+                              QPalette::ToolTipText, QPalette::HighlightedText})
+                palette.setColor(role, QColor("#eeeeee"));
+            palette.setColor(QPalette::Highlight, QColor("#365887"));
+            palette.setColor(QPalette::PlaceholderText, QColor("#a0a0a0"));
+        }
+        qApp->setPalette(palette);
+        auto uiFont = defaultFont;
+        uiFont.setPointSize(qBound(7, defaultFont.pointSize() + settings.value("preferences/uiZoom", 0).toInt(), 30));
+        qApp->setFont(uiFont);
+        const auto statusColor = settings.value("preferences/statusColor").value<QColor>();
+        statusBar()->setFont(settings.value("preferences/statusFont", uiFont).value<QFont>());
+        editorStatus.setFont(statusBar()->font());
+        editorStatus.setStyleSheet(statusColor.isValid() ? "color: " + statusColor.name() : QString());
+        setLayoutDirection(settings.value("preferences/rtl", false).toBool() ? Qt::RightToLeft : Qt::LeftToRight);
+        for (int tab = 0; tab < tabs.count(); ++tab) {
+            auto *editor = static_cast<Document *>(tabs.widget(tab))->source;
+            editor->applyFont(codeFont());
+            editor->refreshSyntax();
+        }
+    }
+    QFont codeFont() const {
+        QFont fallback("Fira Code", 14);
+        if (!QFontDatabase::families().contains("Fira Code")) {
+            fallback = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            fallback.setPointSize(14);
+        }
+        return QSettings().value("preferences/editorFont", fallback).value<QFont>();
+    }
+    void zoomUi(int step) {
+        QSettings settings;
+        const auto previous = settings.value("preferences/uiZoom", 0).toInt();
+        settings.setValue("preferences/uiZoom", step ? qBound(-5, previous + step, 12) : 0);
+        applyAppearance();
+    }
+    void preferences() {
+        QSettings settings;
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("MyEd Preferences"));
+        auto *form = new QFormLayout(&dialog);
+        auto *theme = new QComboBox(&dialog);
+        for (const auto &name : QStringList{"System", "Light", "Dark"}) theme->addItem(tr(qPrintable(name)), name);
+        theme->setCurrentIndex(qMax(0, theme->findData(settings.value("preferences/theme", "System"))));
+        form->addRow(tr("Theme"), theme);
+        auto *style = new QComboBox(&dialog);
+        style->addItem(tr("System default"), "");
+        for (const auto &name : QStyleFactory::keys()) style->addItem(name, name);
+        style->setCurrentIndex(qMax(0, style->findData(settings.value("preferences/style", ""))));
+        form->addRow(tr("Widget style"), style);
+        auto *rtl = new QCheckBox(tr("Mirror interface right to left"), &dialog);
+        rtl->setChecked(settings.value("preferences/rtl", false).toBool());
+        form->addRow(rtl);
+        auto *uiSize = new QSpinBox(&dialog);
+        uiSize->setRange(-5, 12);
+        uiSize->setValue(settings.value("preferences/uiZoom", 0).toInt());
+        form->addRow(tr("Interface font adjustment"), uiSize);
+        QFont editor = codeFont();
+        QFont status = statusBar()->font();
+        QColor color = settings.value("preferences/statusColor").value<QColor>();
+        auto fontPicker = [&](const QString &label, QFont &font) {
+            auto *button = new QPushButton(QString("%1 · %2 pt").arg(font.family()).arg(font.pointSize()), &dialog);
+            auto *value = &font;
+            connect(button, &QPushButton::clicked, &dialog, [&, button, value] {
+                bool accepted;
+                const auto chosen = QFontDialog::getFont(&accepted, *value, &dialog);
+                if (!accepted) return;
+                *value = chosen;
+                button->setText(QString("%1 · %2 pt").arg(chosen.family()).arg(chosen.pointSize()));
+            });
+            form->addRow(label, button);
+        };
+        fontPicker(tr("Editor font"), editor);
+        fontPicker(tr("Status bar font"), status);
+        auto *colorButton = new QPushButton(color.isValid() ? color.name() : tr("Default"), &dialog);
+        connect(colorButton, &QPushButton::clicked, &dialog, [&] {
+            const auto chosen = QColorDialog::getColor(color.isValid() ? color : palette().color(QPalette::WindowText), &dialog);
+            if (chosen.isValid()) { color = chosen; colorButton->setText(color.name()); }
+        });
+        form->addRow(tr("Status bar text color"), colorButton);
+        auto *resetColor = new QPushButton(tr("Reset status color"), &dialog);
+        connect(resetColor, &QPushButton::clicked, &dialog, [&] { color = QColor(); colorButton->setText(tr("Default")); });
+        form->addRow(resetColor);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        settings.setValue("preferences/theme", theme->currentData());
+        settings.setValue("preferences/style", style->currentData());
+        settings.setValue("preferences/rtl", rtl->isChecked());
+        settings.setValue("preferences/uiZoom", uiSize->value());
+        settings.setValue("preferences/editorFont", editor);
+        settings.setValue("preferences/statusFont", status);
+        settings.setValue("preferences/statusColor", color);
+        applyStyle();
+        applyAppearance();
+    }
+    void applyStyle() {
+        auto style = QSettings().value("preferences/style").toString();
+        if (!style.isEmpty()) QApplication::setStyle(style);
+        else if (!defaultStyle.isEmpty()) QApplication::setStyle(defaultStyle);
+        defaultPalette = qApp->style()->standardPalette();
+    }
+    void showFind() {
+        if (!searchDock) {
+            searchDock = new QDialog(this, Qt::Tool);
+            searchDock->setWindowTitle(tr("Find in document"));
+            auto *layout = new QFormLayout(searchDock);
+            queryEdit = new QLineEdit(searchDock);
+            caseCheck = new QCheckBox(tr("Match case"), searchDock);
+            wordCheck = new QCheckBox(tr("Whole words"), searchDock);
+            regexCheck = new QCheckBox(tr("Regular expression"), searchDock);
+            searchFeedback = new QLabel(searchDock);
+            layout->addRow(tr("Find"), queryEdit);
+            layout->addRow(caseCheck);
+            layout->addRow(wordCheck);
+            layout->addRow(regexCheck);
+            auto *buttons = new QDialogButtonBox(searchDock);
+            auto *prev = buttons->addButton(tr("Previous"), QDialogButtonBox::ActionRole);
+            auto *next = buttons->addButton(tr("Next"), QDialogButtonBox::ActionRole);
+            buttons->addButton(QDialogButtonBox::Close);
+            layout->addRow(buttons);
+            layout->addRow(searchFeedback);
+            connect(buttons, &QDialogButtonBox::rejected, searchDock, &QDialog::hide);
+            connect(queryEdit, &QLineEdit::returnPressed, this, [this] { findNext(); });
+            connect(next, &QPushButton::clicked, this, [this] { findNext(); });
+            connect(prev, &QPushButton::clicked, this, [this] { findNext(true); });
+        }
+        if (const auto *doc = current(); doc && doc->source->textCursor().hasSelection()) {
+            const auto selected = doc->source->textCursor().selectedText();
+            if (!selected.contains(QChar::ParagraphSeparator)) queryEdit->setText(selected);
+        }
+        searchDock->show();
+        searchDock->raise();
+        searchDock->activateWindow();
+        queryEdit->setFocus();
+        queryEdit->selectAll();
+    }
+    void findNext(bool backwards = false) {
+        auto *doc = current();
+        if (!doc || !queryEdit || queryEdit->text().isEmpty()) return;
+        const auto term = queryEdit->text();
+        const auto original = doc->source->textCursor();
+        QTextDocument::FindFlags flags;
+        if (backwards) flags |= QTextDocument::FindBackward;
+        if (caseCheck->isChecked()) flags |= QTextDocument::FindCaseSensitively;
+        if (wordCheck->isChecked()) flags |= QTextDocument::FindWholeWords;
+        if (doc->source->isHidden()) setMode(true, false);
+        QRegularExpression regex(term, caseCheck->isChecked() ? QRegularExpression::NoPatternOption
+                                                             : QRegularExpression::CaseInsensitiveOption);
+        if (regexCheck->isChecked() && !regex.isValid()) {
+            searchFeedback->setText(regex.errorString());
+            return;
+        }
+        auto *document = doc->source->document();
+        auto find = [&](const QTextCursor &cursor) {
+            return regexCheck->isChecked() ? document->find(regex, cursor, flags) : document->find(term, cursor, flags);
+        };
+        auto hit = find(original);
+        bool wrapped = false;
+        if (hit.isNull()) {
+            QTextCursor edge(document);
+            edge.movePosition(backwards ? QTextCursor::End : QTextCursor::Start);
+            hit = find(edge);
+            wrapped = true;
+        }
+        if (hit.isNull()) { searchFeedback->setText(tr("No matches")); return; }
+        doc->source->setTextCursor(hit);
+        doc->source->ensureCursorVisible();
+        searchFeedback->setText(wrapped ? tr("Wrapped to line %1").arg(hit.blockNumber() + 1)
+                                         : tr("Line %1").arg(hit.blockNumber() + 1));
+    }
+
+    bool writeDefinition(const QString &path, const QJsonObject &definition) {
+        QSaveFile out(path);
+        const auto data = QJsonDocument(definition).toJson();
+        if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit())
+            return true;
+        problem(out.errorString());
+        return false;
+    }
+    void createProject() {
+        const auto root = QFileDialog::getExistingDirectory(this, tr("Project root"), activeRoot);
+        if (root.isEmpty()) return;
+        const auto output = QFileDialog::getSaveFileName(this, tr("Create project"), QDir(root).filePath("project.edx"),
+                                                        tr("MyEd Project (*.edx)"));
+        if (output.isEmpty()) return;
+        const QDir anchor(QFileInfo(output).absolutePath());
+        if (!writeDefinition(output, {{"schemaVersion", 1}, {"name", QFileInfo(root).fileName()},
+                {"root", anchor.relativeFilePath(root)}, {"languages", QJsonObject{}},
+                {"requirements", QJsonObject{}}, {"tasks", QJsonObject{}}})) return;
+        auto next = projects;
+        next.append(readProject(output));
+        setProjects(next, next.size() - 1);
+    }
+    void saveProject() {
+        const int row = projectsView.currentRow();
+        if (row < 0 || row >= projects.size()) return;
+        auto project = projects.at(row);
+        bool accepted;
+        auto name = QInputDialog::getText(this, tr("Save project"), tr("Project name"),
+                                        QLineEdit::Normal, project.name, &accepted).trimmed();
+        if (!accepted || name.isEmpty()) return;
+        auto data = loadObject(project.file);
+        if (data.isEmpty()) { problem(tr("Project definition is missing or invalid.")); return; }
+        data.insert("name", name);
+        if (writeDefinition(project.file, data)) {
+            project.name = name;
+            projects[row] = project;
+            projectsView.item(row)->setText(name);
+        }
+    }
+    void saveWorkspace(bool create = false) {
+        auto path = workspace;
+        if (create || path.isEmpty())
+            path = QFileDialog::getSaveFileName(this, tr("Save workspace"), QDir(activeRoot).filePath("workspace.edw"),
+                                              tr("MyEd Workspace (*.edw)"));
+        if (path.isEmpty()) return;
+        auto data = loadObject(path);
+        QJsonArray paths;
+        const QDir anchor(QFileInfo(path).absolutePath());
+        for (const auto &project : projects) paths.append(anchor.relativeFilePath(project.file));
+        data.insert("schemaVersion", 1);
+        data.insert("projects", paths);
+        if (!data.contains("name")) data.insert("name", QFileInfo(path).completeBaseName());
+        if (writeDefinition(path, data)) {
+            workspace = path;
+            updateContext();
+        }
+    }
+    void saveLayout() {
+        bool accepted;
+        const auto name = QInputDialog::getText(this, tr("Save layout"), tr("Layout name"),
+                                              QLineEdit::Normal, {}, &accepted).trimmed();
+        if (!accepted || name.isEmpty()) return;
+        QSettings settings;
+        auto layouts = settings.value("workspace/layouts").toMap();
+        if (layouts.contains(name) && QMessageBox::question(this, tr("Replace layout"),
+                tr("Replace the saved layout %1?").arg(name)) != QMessageBox::Yes) return;
+        layouts.insert(name, saveState(1));
+        settings.setValue("workspace/layouts", layouts);
+    }
+    void openLayout() {
+        const auto layouts = QSettings().value("workspace/layouts").toMap();
+        if (layouts.isEmpty()) { statusBar()->showMessage(tr("No saved layouts"), 4000); return; }
+        bool accepted;
+        const auto name = QInputDialog::getItem(this, tr("Open layout"), tr("Layout"),
+                                              layouts.keys(), 0, false, &accepted);
+        if (accepted) restoreState(layouts.value(name).toByteArray(), 1);
+    }
+    static QString languageId(const Document *doc) {
+        if (doc->language == "C/C++")
+            return QFileInfo(doc->path).suffix().toLower() == "c" ? "c" : "cpp";
+        return doc->language.toLower();
+    }
+    static QString serverKey(const Document *doc) {
+        const auto id = languageId(doc);
+        return id == "c" || id == "cpp" ? QString("clangd") : id == "python" ? QString("pylsp")
+             : id == "perl" ? QString("perlnavigator") : QString();
+    }
+    void startLanguageServer() {
+        const auto *doc = current();
+        if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) {
+            statusBar()->showMessage(tr("Open or save a supported source file to start its language server."), 6000);
+            return;
+        }
+        const auto key = serverKey(doc);
+        const auto configured = QSettings().value("lsp/" + key).toString();
+        QStringList args = configured.isEmpty() ? QStringList{key} : QProcess::splitCommand(configured);
+        if (key == "perlnavigator" && configured.isEmpty()) args.append("--stdio");
+        if (args.isEmpty()) return;
+        auto program = args.takeFirst();
+        if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program);
+        if (program.isEmpty()) {
+            problem(tr("Could not find %1. Install the language server or set its command under Development.").arg(key));
+            return;
+        }
+        QString root = activeRoot.isEmpty() ? QFileInfo(doc->path).absolutePath() : activeRoot;
+        if (key == "clangd" && QFileInfo(QDir(root).filePath("build/compile_commands.json")).isFile()
+            && !QFileInfo(QDir(root).filePath("compile_commands.json")).isFile())
+            args.append("--compile-commands-dir=" + QDir(root).filePath("build"));
+        outlineKind = key;
+        outline.start(program, args, root);
+        refreshOutline();
+    }
+    void configureServer() {
+        const auto *doc = current();
+        if (!doc || serverKey(doc).isEmpty()) return;
+        const auto key = serverKey(doc);
+        QSettings settings;
+        bool accepted;
+        auto command = QInputDialog::getText(this, tr("Language server command"),
+            tr("Executable and arguments for %1").arg(key), QLineEdit::Normal,
+            settings.value("lsp/" + key, key == "perlnavigator" ? key + " --stdio" : key).toString(), &accepted);
+        if (accepted) settings.setValue("lsp/" + key, command.trimmed());
+    }
+    void refreshOutline(bool clear = true) {
+        if (clear) symbols.clear();
+        const auto *doc = current();
+        if (!doc || serverKey(doc) != outlineKind || !outline.running()) {
+            outline.update({}, {}, {});
+            return;
+        }
+        outline.update(doc->path, languageId(doc), doc->source->toPlainText());
+    }
+    void addSymbols(const QJsonArray &values, QTreeWidgetItem *parent = nullptr, int depth = 0) {
+        if (depth > 48) return;
+        for (const auto &value : values) {
+            const auto definition = value.toObject();
+            const auto name = definition.value("name").toString();
+            if (name.isEmpty()) continue;
+            const auto kind = definition.value("kind").toInt();
+            QString label;
+            switch (kind) {
+            case 5: label = tr("Class"); break;
+            case 6: label = tr("Method"); break;
+            case 7: label = tr("Property"); break;
+            case 8: label = tr("Field"); break;
+            case 9: label = tr("Constructor"); break;
+            case 10: label = tr("Enum"); break;
+            case 11: label = tr("Interface"); break;
+            case 12: label = tr("Function"); break;
+            case 13: label = tr("Variable"); break;
+            case 14: label = tr("Constant"); break;
+            case 23: label = tr("Struct"); break;
+            default: label = tr("Symbol"); break;
+            }
+            const auto location = definition.value("location").toObject();
+            auto range = definition.value("selectionRange").toObject();
+            if (range.isEmpty()) range = location.value("range").toObject();
+            const auto position = range.value("start").toObject();
+            auto *item = new QTreeWidgetItem(QStringList{name, label});
+            if (parent) parent->addChild(item); else symbols.addTopLevelItem(item);
+            item->setData(0, Qt::UserRole, position.value("line").toInt(-1));
+            item->setData(0, Qt::UserRole + 1, position.value("character").toInt());
+        }
+    }
+    void navigateSymbol(QTreeWidgetItem *item) {
+        auto *doc = current();
+        if (!doc) return;
+        const auto block = doc->source->document()->findBlockByNumber(item->data(0, Qt::UserRole).toInt());
+        if (!block.isValid()) return;
+        QTextCursor cursor(block);
+        const auto offset = qBound(0, item->data(0, Qt::UserRole + 1).toInt(), block.length() - 1);
+        cursor.setPosition(block.position() + offset);
+        if (doc->source->isHidden()) setMode(true, false);
+        doc->source->setTextCursor(cursor);
+        doc->source->centerCursor();
+        doc->source->setFocus();
     }
 
     QDockWidget *dock(const QString &title, QWidget *content, Qt::DockWidgetArea area) {
@@ -696,11 +1287,10 @@ private:
         if (activeRoot.isEmpty()) {
             tree.setRootIndex({});
             tree.setEnabled(false);
-            folderDock->hide();
         } else {
             tree.setEnabled(true);
             tree.setRootIndex(model.setRootPath(activeRoot));
-            folderDock->show();
+
         }
         syncConsole();
         statusBar()->showMessage(activeRoot);
@@ -710,10 +1300,23 @@ private:
         if (console.directory.isEmpty() && current() && !current()->path.isEmpty())
             console.directory = QFileInfo(current()->path).absolutePath();
         if (console.directory.isEmpty()) console.directory = QDir::homePath();
+        terminal.directory = console.directory;
     }
     void problem(const QString &message) { QMessageBox::warning(this, tr("MyEd Native"), message); }
     void addDocument(const QString &path, const QString &text) {
         auto *doc = new Document(path, text);
+        doc->source->applyFont(codeFont());
+        doc->source->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(doc->source, &QWidget::customContextMenuRequested, this, [this, doc](const QPoint &position) {
+            auto menu = std::unique_ptr<QMenu>(doc->source->createStandardContextMenu());
+            menu->addSeparator();
+            menu->addAction(tr("Find in document…"), this, [this] { showFind(); });
+            menu->addAction(tr("Find next"), this, [this] { findNext(); });
+            menu->exec(doc->source->viewport()->mapToGlobal(position));
+        });
+        connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
+            if (current() == doc && outline.running()) refreshOutline(false);
+        });
         const auto index = tabs.addTab(doc, tr("Untitled"));
         tabs.setCurrentIndex(index);
         connect(doc->source->document(), &QTextDocument::modificationChanged, this, [this, doc] { label(doc); });
@@ -726,9 +1329,12 @@ private:
         const auto *doc = current();
         if (!doc) { editorStatus.clear(); return; }
         const auto cursor = doc->source->textCursor();
-        editorStatus.setText(tr("%1   |   Ln %2, Col %3   |   %4 selected   |   UTF-8")
+        editorStatus.setText(tr("%1   |   Ln %2, Col %3   |   %4 selected   |   %5   |   %6   |   %7 pt")
             .arg(doc->language).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1)
-            .arg(qAbs(cursor.anchor() - cursor.position())));
+             .arg(qAbs(cursor.anchor() - cursor.position()))
+            .arg(doc->utf8Bom ? "UTF-8 BOM" : "UTF-8")
+            .arg(doc->lineEnding == "\r\n" ? "CRLF" : doc->lineEnding == "\r" ? "CR" : "LF")
+            .arg(doc->source->font().pointSize()));
     }
     void label(Document *doc) {
         const auto name = doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName();
@@ -817,6 +1423,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("MyEd Native"));
     app.setOrganizationName(QStringLiteral("MyEd"));
+    QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() + "/fonts/FiraCode-Medium.ttf");
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) {
         if (!window.verifyContexts()) return 5;
