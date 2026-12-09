@@ -1,0 +1,4 @@
+/build/
+/stage/
+/dist/
+/CMakeUserPresets.json
