@@ -14,10 +14,11 @@ jobs:
         with:
           version: '6.8.3'
           arch: win64_msvc2022_64
+          cache: true
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
-      - run: cmake --install build --config Release --prefix stage
+      - run: cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
       - name: Build setup executable
         shell: pwsh
         run: |
