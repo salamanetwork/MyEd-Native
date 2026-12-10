@@ -1,3 +1,7 @@
+#include <QDirIterator>
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QSet>
 #include <QProcessEnvironment>
 #include <QStyleHints>
 #include <QToolBar>
@@ -239,10 +243,16 @@ public:
         connect(&completion, QOverload<const QString &>::of(&QCompleter::activated), this,
                 [this](const QString &word) {
                     auto cursor = textCursor();
-                    cursor.select(QTextCursor::WordUnderCursor);
+                    const auto prefix = completionPrefix();
+                    cursor.setPosition(cursor.position() - prefix.size(), QTextCursor::KeepAnchor);
                     cursor.insertText(word);
                     setTextCursor(cursor);
                 });
+        completionTimer.setSingleShot(true);
+        completionTimer.setInterval(110);
+        connect(&completionTimer, &QTimer::timeout, this, [this] {
+            if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
+        });
         highlighter = new Syntax(document());
         updateGutter();
         markLine();
@@ -295,6 +305,43 @@ public:
         });
     }
 
+    QString completionPrefix() const {
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock());
+        static const QRegularExpression token(R"([\p{L}\p{N}_]+$)");
+        return token.match(left).captured();
+    }
+
+    void presentCompletions(const QStringList &server = {}) {
+        if (!hasFocus() || isReadOnly() || textCursor().hasSelection()) return;
+        const auto prefix = completionPrefix();
+        auto words = server;
+        if (!prefix.isEmpty()) {
+            words += Syntax::keywords(editorLanguage);
+            if (workspaceCompletions) words += workspaceCompletions(editorLanguage);
+        }
+        words.removeDuplicates();
+        if (!prefix.isEmpty()) words.removeAll(prefix);
+        if (words.size() > 2000) {
+            QStringList matched;
+            for (const auto &word : words) {
+                if (word.startsWith(prefix, Qt::CaseInsensitive)) matched.append(word);
+                if (matched.size() >= 2000) break;
+            }
+            words = matched;
+        }
+        suggestions.setStringList(words);
+        completion.setCompletionPrefix(prefix);
+        if (!completion.completionCount()) { completion.popup()->hide(); return; }
+        auto rect = cursorRect();
+        rect.setWidth(320);
+        completion.complete(rect);
+        completion.popup()->setCurrentIndex(completion.completionModel()->index(0, 0));
+    }
+
+    std::function<void(Editor *)> semanticCompletion;
+    std::function<QStringList(const QString &)> workspaceCompletions;
+
     void refreshSyntax() { highlighter->rehighlight(); markLine(); }
 
     int zoom = 0;
@@ -323,14 +370,8 @@ protected:
             }
         }
         if (event->key() == Qt::Key_Space && event->modifiers() == Qt::ControlModifier) {
-            auto cursor = textCursor();
-            cursor.select(QTextCursor::WordUnderCursor);
-            completion.setCompletionPrefix(cursor.selectedText());
-            if (completion.completionCount()) {
-                auto rect = cursorRect();
-                rect.setWidth(260);
-                completion.complete(rect);
-            }
+            presentCompletions();
+            if (semanticCompletion) semanticCompletion(this);
             return;
         }
         const auto modifiers = event->modifiers();
@@ -366,9 +407,24 @@ protected:
             }
         }
         QPlainTextEdit::keyPressEvent(event);
+        const auto typed = event->text();
+        if (typed.isEmpty() || modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::AltModifier)) return;
+        completionTimer.stop();
+        const auto last = typed.back();
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock());
+        const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
+        const auto settings = QSettings();
+        if (settings.value("editor/automaticCompletion", true).toBool() &&
+            (member || ((last.isLetterOrNumber() || last == '_') &&
+             completionPrefix().size() >= qBound(1, settings.value("editor/completionChars", 2).toInt(), 3)))) {
+            presentCompletions();
+            completionTimer.start();
+        } else completion.popup()->hide();
     }
 
 private:
+    QTimer completionTimer;
     int indentWidth = 4;
     bool useSpaces = true, autoIndent = true, blankDedent = true;
     QString editorLanguage;
@@ -650,6 +706,8 @@ public:
         serverError.clear();
         requestRevision.clear();
         definitionRevision.clear();
+        completionRevision.clear();
+        wantedCompletion = {};
         stopping = false;
         process.setWorkingDirectory(directory);
         auto environment = QProcessEnvironment::systemEnvironment();
@@ -695,6 +753,21 @@ public:
             {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
         return true;
     }
+    bool requestCompletions(int line, int column, quint64 sequence) {
+        if (!running() || currentUri.isEmpty()) return false;
+        if (!ready) {
+            wantedCompletion = {line, column, sequence};
+            return true;
+        }
+        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (completionRevision.size() >= 64) completionRevision.clear();
+        completionRevision.insert(++requestId, {revision, sequence});
+        send("textDocument/completion", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}},
+            {"context", QJsonObject{{"triggerKind", 1}}}}, requestId);
+        return true;
+    }
+    std::function<void(quint64, const QJsonValue &)> completions = [](quint64, const QJsonValue &) {};
     std::function<void(const QJsonArray &)> diagnostics = [](const QJsonArray &) {};
     std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};
     std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {};
@@ -708,6 +781,9 @@ private:
     bool ready = false, stopping = false;
     int version = 0, requestId = 10, revision = 0;
     QHash<int, int> requestRevision, definitionRevision;
+    QHash<int, QPair<int, quint64>> completionRevision;
+    struct QueuedCompletion { int line = 0, column = 0; quint64 sequence = 0; };
+    QueuedCompletion wantedCompletion;
 
     void send(const QString &method, const QJsonObject &params, int id = 0) {
         QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}};
@@ -793,6 +869,12 @@ private:
             send("initialized", {});
             status(tr("Language server ready"));
             synchronize();
+            const auto queued = wantedCompletion;
+            wantedCompletion = {};
+            if (queued.sequence) requestCompletions(queued.line, queued.column, queued.sequence);
+        } else if (completionRevision.contains(id.toInt())) {
+            const auto query = completionRevision.take(id.toInt());
+            if (query.first == revision && !response.contains("error")) completions(query.second, response.value("result"));
         } else if (id.toInt() == 2 && stopping) {
             send("exit", {});
         } else if (definitionRevision.contains(id.toInt())) {
@@ -809,6 +891,7 @@ private:
 class Window : public QMainWindow {
 public:
     Window() : outline(this) {
+        connect(&indexTimer, &QTimer::timeout, this, [this] { scanWorkspace(); });
         defaultFont = qApp->font();
         defaultPalette = qApp->palette();
         resize(1130, 760);
@@ -822,6 +905,7 @@ public:
             updateTitle();
             updateEditorStatus();
             refreshOutline();
+            indexWorkspace();
         });
         tree.setModel(&model);
         model.setReadOnly(true);
@@ -848,6 +932,22 @@ public:
                 [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
+        outline.completions = [this](quint64 id, const QJsonValue &result) {
+            if (id != completionId || !completionEditor || !current() ||
+                completionEditor != current()->source || completionEditor->textCursor().position() != completionPosition) return;
+            const auto items = result.isArray() ? result.toArray() : result.toObject().value("items").toArray();
+            QStringList values;
+            static const QRegularExpression identifier(R"(^[\p{L}_][\p{L}\p{N}_]*$)");
+            for (const auto &candidate : items) {
+                const auto item = candidate.toObject();
+                if (item.value("insertTextFormat").toInt() == 2) continue;
+                auto insertion = item.value("textEdit").toObject().value("newText").toString();
+                if (insertion.isEmpty()) insertion = item.value("insertText").toString();
+                if (insertion.isEmpty()) insertion = item.value("label").toString().trimmed();
+                if (identifier.match(insertion).hasMatch()) values.append(insertion);
+            }
+            completionEditor->presentCompletions(values);
+        };
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
 
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
@@ -1147,6 +1247,57 @@ private:
     QCheckBox *caseCheck = nullptr, *wordCheck = nullptr, *regexCheck = nullptr;
     QLabel *searchFeedback = nullptr;
     QTreeWidget symbols, problems;
+    quint64 completionId = 0;
+    int completionPosition = -1;
+    QPointer<Editor> completionEditor;
+    QString indexRoot;
+    QHash<QString, QSet<QString>> projectSymbols;
+    std::unique_ptr<QDirIterator> indexFiles;
+    QTimer indexTimer;
+    int indexedFiles = 0;
+
+    void indexWorkspace() {
+        const auto *doc = current();
+        const auto root = !activeRoot.isEmpty() ? activeRoot
+            : doc && !doc->path.isEmpty() ? QFileInfo(doc->path).absolutePath() : QString();
+        if (root == indexRoot) return;
+        indexRoot = root;
+        indexTimer.stop();
+        projectSymbols.clear();
+        indexFiles.reset();
+        indexedFiles = 0;
+        // Avoid implicitly scanning an entire volume or home directory.
+        if (root.isEmpty() || QDir(root).isRoot() || QDir(root) == QDir::home()) return;
+        indexFiles = std::make_unique<QDirIterator>(root,
+            QStringList{"*.py", "*.pyi", "*.c", "*.cc", "*.cpp", "*.cxx", "*.h", "*.hpp", "*.hh", "*.hxx"},
+            QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        indexTimer.start(0);
+    }
+    void scanWorkspace() {
+        if (!indexFiles) return;
+        QElapsedTimer time;
+        time.start();
+        while (time.elapsed() < 10 && indexedFiles < 2200 && indexFiles->hasNext()) {
+            const auto path = indexFiles->next();
+            ++indexedFiles;
+            const auto relative = QDir(indexRoot).relativeFilePath(path).split('/');
+            if (relative.contains("build") || relative.contains(".venv") || relative.contains("venv") ||
+                relative.contains("node_modules") || relative.contains("vendor")) continue;
+            QFile file(path);
+            if (file.size() > 256 * 1024 || !file.open(QIODevice::ReadOnly)) continue;
+            const auto text = QString::fromUtf8(file.readAll());
+            const bool python = path.endsWith(".py", Qt::CaseInsensitive) || path.endsWith(".pyi", Qt::CaseInsensitive);
+            static const QRegularExpression py(R"(^[ 	]*(?:(?:async )?def|class)\s+([A-Za-z_]\w*))",
+                QRegularExpression::MultilineOption);
+            static const QRegularExpression cpp(R"((?:class|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?=[:{;]))");
+            auto names = (python ? py : cpp).globalMatch(text);
+            auto &symbolsForLanguage = projectSymbols[python ? "Python" : "C/C++"];
+            while (names.hasNext() && symbolsForLanguage.size() < 6000)
+                symbolsForLanguage.insert(names.next().captured(1));
+            if (python && symbolsForLanguage.size() < 6000) symbolsForLanguage.insert(QFileInfo(path).baseName());
+        }
+        if (indexedFiles >= 2200 || !indexFiles->hasNext()) { indexTimer.stop(); indexFiles.reset(); }
+    }
     OutlineClient outline;
     QString outlineKind;
     QPalette defaultPalette;
@@ -1265,6 +1416,13 @@ private:
         auto *indentDedent = new QCheckBox(tr("Python: dedent on Enter from an indented blank line"), &dialog);
         indentDedent->setChecked(settings.value("editor/pythonBlankDedent", true).toBool());
         form->addRow(indentDedent);
+        auto *autoCompletion = new QCheckBox(tr("Show suggestions while typing"), &dialog);
+        autoCompletion->setChecked(settings.value("editor/automaticCompletion", true).toBool());
+        form->addRow(autoCompletion);
+        auto *completionChars = new QSpinBox(&dialog);
+        completionChars->setRange(1, 3);
+        completionChars->setValue(settings.value("editor/completionChars", 2).toInt());
+        form->addRow(tr("Minimum characters for suggestions"), completionChars);
         QFont editor = codeFont();
         QFont terminalFont = TerminalPanel::configuredFont();
         QColor terminalText = settings.value("terminal/text").value<QColor>();
@@ -1331,6 +1489,8 @@ private:
         settings.setValue("preferences/rtl", rtl->isChecked());
         settings.setValue("preferences/uiZoom", uiSize->value());
         settings.setValue("preferences/editorFont", editor);
+        settings.setValue("editor/automaticCompletion", autoCompletion->isChecked());
+        settings.setValue("editor/completionChars", completionChars->value());
         settings.setValue("editor/indentWidth", indentSize->value());
         settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
         settings.setValue("editor/autoIndent", indentAuto->isChecked());
@@ -1509,10 +1669,10 @@ private:
         return id == "c" || id == "cpp" ? QString("clangd") : id == "python" ? QString("pylsp")
              : id == "perl" ? QString("perlnavigator") : QString();
     }
-    void startLanguageServer() {
+    void startLanguageServer(bool interactive = true) {
         const auto *doc = current();
         if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) {
-            statusBar()->showMessage(tr("Open or save a supported source file to start its language server."), 6000);
+            if (interactive) statusBar()->showMessage(tr("Open or save a supported source file to start its language server."), 6000);
             return;
         }
         const auto key = serverKey(doc);
@@ -1523,6 +1683,7 @@ private:
         auto program = args.takeFirst();
         if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
         if (program.isEmpty() || !QFileInfo(program).isFile()) {
+            if (!interactive) return;
             if (QMessageBox::question(this, tr("Find language server"),
                 tr("MyEd could not locate %1. Browse to the installed executable?").arg(key)) != QMessageBox::Yes) return;
             program = QFileDialog::getOpenFileName(this, tr("Select %1 executable").arg(key));
@@ -1539,6 +1700,8 @@ private:
             && !QFileInfo(QDir(root).filePath("compile_commands.json")).isFile())
             args.append("--compile-commands-dir=" + QDir(root).filePath("build"));
         statusBar()->showMessage(tr("Starting %1").arg(QDir::toNativeSeparators(program)), 8000);
+        if (key == "clangd" && !args.contains("--background-index") && !args.contains("--background-index=false"))
+            args.append("--background-index");
         outlineKind = key;
         outline.start(program, args, root);
         refreshOutline();
@@ -1723,6 +1886,7 @@ private:
         }
         syncConsole();
         statusBar()->showMessage(activeRoot);
+        indexWorkspace();
     }
     void showTerminal() {
         syncConsole();
@@ -1741,6 +1905,19 @@ private:
     void addDocument(const QString &path, const QString &text) {
         auto *doc = new Document(path, text);
         doc->source->applyFont(codeFont());
+        doc->source->workspaceCompletions = [this](const QString &language) {
+            const auto found = projectSymbols.constFind(language);
+            return found == projectSymbols.cend() ? QStringList() : found.value().values();
+        };
+        doc->source->semanticCompletion = [this, doc](Editor *editor) {
+            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+            if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer(false);
+            if (!outline.running() || outlineKind != serverKey(doc)) return;
+            const auto cursor = editor->textCursor();
+            completionEditor = editor;
+            completionPosition = cursor.position();
+            outline.requestCompletions(cursor.blockNumber(), cursor.positionInBlock(), ++completionId);
+        };
         doc->source->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(doc->source, &QWidget::customContextMenuRequested, this, [this, doc](const QPoint &position) {
             auto menu = std::unique_ptr<QMenu>(doc->source->createStandardContextMenu());

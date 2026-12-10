@@ -16,6 +16,8 @@
 #include <QStringConverter>
 #include <QTabWidget>
 #include <QTextCursor>
+#include <QTextCharFormat>
+#include <QWheelEvent>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <memory>
@@ -100,6 +102,15 @@ public:
     }
 
 protected:
+    void wheelEvent(QWheelEvent *event) override {
+        if (event->modifiers().testFlag(Qt::ControlModifier) && event->angleDelta().y()) {
+            auto chosen = font();
+            chosen.setPointSize(qBound(6, chosen.pointSize() + (event->angleDelta().y() > 0 ? 1 : -1), 36));
+            setFont(chosen);
+            event->accept();
+        } else QPlainTextEdit::wheelEvent(event);
+    }
+
     void keyPressEvent(QKeyEvent *event) override {
         if (event->matches(QKeySequence::Copy) && textCursor().hasSelection()) { copy(); return; }
         if (event->matches(QKeySequence::Paste)) { forward(QApplication::clipboard()->text().toUtf8()); return; }
@@ -194,6 +205,54 @@ private:
         data->changed.notify_one();
     }
 
+    static QColor ansiColor(int index) {
+        static const QStringList base{"#000000", "#cd3131", "#0dbc79", "#b7950b", "#3971ed", "#bc3fbc",
+            "#1596a3", "#d0d0d0", "#666666", "#f14c4c", "#23d18b", "#f5d94a", "#5a98ff",
+            "#d670d6", "#29b8db", "#ffffff"};
+        if (index < 0 || index > 255) return {};
+        if (index < 16) return QColor(base.at(index));
+        if (index >= 232) {
+            const int gray = 8 + 10 * (index - 232);
+            return QColor(gray, gray, gray);
+        }
+        index -= 16;
+        const auto component = [](int n) { return n == 0 ? 0 : 55 + 40 * n; };
+        return QColor(component(index / 36), component(index / 6 % 6), component(index % 6));
+    }
+
+    void applySgr(const QString &parameters) {
+        const auto codes = parameters.split(';');
+        for (qsizetype i = 0; i < codes.size(); ++i) {
+            bool valid;
+            const int code = codes[i].isEmpty() ? 0 : codes[i].toInt(&valid);
+            if (!codes[i].isEmpty() && !valid) continue;
+            if (code == 0) outputFormat = QTextCharFormat();
+            else if (code == 1) outputFormat.setFontWeight(QFont::Bold);
+            else if (code == 22) outputFormat.clearProperty(QTextFormat::FontWeight);
+            else if (code == 3 || code == 23) outputFormat.setFontItalic(code == 3);
+            else if (code == 4 || code == 24) outputFormat.setFontUnderline(code == 4);
+            else if (code == 39) outputFormat.clearForeground();
+            else if (code == 49) outputFormat.clearBackground();
+            else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97))
+                outputFormat.setForeground(ansiColor(code >= 90 ? code - 82 : code - 30));
+            else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107))
+                outputFormat.setBackground(ansiColor(code >= 100 ? code - 92 : code - 40));
+            else if ((code == 38 || code == 48) && i + 1 < codes.size()) {
+                QColor color;
+                const int flavor = codes[++i].toInt();
+                if (flavor == 5 && i + 1 < codes.size()) color = ansiColor(codes[++i].toInt());
+                if (flavor == 2 && i + 3 < codes.size()) {
+                    const int r = codes[++i].toInt(), g = codes[++i].toInt(), b = codes[++i].toInt();
+                    color = QColor(qBound(0, r, 255), qBound(0, g, 255), qBound(0, b, 255));
+                }
+                if (color.isValid()) {
+                    if (code == 38) outputFormat.setForeground(color);
+                    else outputFormat.setBackground(color);
+                }
+            }
+        }
+    }
+
     void flush() {
         QByteArray bytes;
         {
@@ -217,7 +276,8 @@ private:
                     bool ok;
                     const auto n = escape.section(';', 0, 0).toInt(&ok);
                     const auto count = ok ? qBound(1, n, 1000) : 1;
-                    if (c == 'D') cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, count);
+                    if (c == 'm') applySgr(escape);
+                    else if (c == 'D') cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, count);
                     else if (c == 'C') cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, count);
                     else if (c == 'G') {
                         cursor.movePosition(QTextCursor::StartOfBlock);
@@ -254,7 +314,7 @@ private:
             } else if (code == 8) cursor.movePosition(QTextCursor::Left);
             else if (code >= 32 || code == 9) {
                 if (!cursor.atBlockEnd()) cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
-                cursor.insertText(QString(c));
+                cursor.insertText(QString(c), outputFormat);
             }
         }
         cursor.endEditBlock();
@@ -265,6 +325,7 @@ private:
         }
     }
     QTextCursor outputCursor;
+    QTextCharFormat outputFormat;
 };
 #endif
 
@@ -276,7 +337,7 @@ public:
         auto *controls = new QHBoxLayout;
         controls->addWidget(&profile);
 #ifdef Q_OS_WIN
-        profile.addItems({"PowerShell", "Command Prompt", "WSL", "Bash", "C shell"});
+        profile.addItems({"PowerShell", "PowerShell (no profile)", "Command Prompt", "WSL", "Bash", "C shell"});
         controls->addWidget(new QLabel(tr("Select a shell, then choose New tab or Split."), this));
 #endif
         for (const auto &item : {tr("New tab"), tr("Split"), tr("Close pane")}) {
@@ -349,10 +410,10 @@ private:
 #ifdef Q_OS_WIN
         const auto name = profile.currentText();
         QString program, arguments;
-        if (name == "PowerShell") {
+        if (name == "PowerShell" || name == "PowerShell (no profile)") {
             program = QStandardPaths::findExecutable("pwsh.exe");
             if (program.isEmpty()) program = QStandardPaths::findExecutable("powershell.exe");
-            arguments = QSettings().value("terminal/loadPowerShellProfile", false).toBool()
+            arguments = name == "PowerShell" && QSettings().value("terminal/loadPowerShellProfile", false).toBool()
                 ? "-NoLogo" : "-NoLogo -NoProfile";
         } else if (name == "Command Prompt") {
             program = QStandardPaths::findExecutable("cmd.exe");
