@@ -5,6 +5,8 @@
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QFileInfo>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -68,6 +70,10 @@ public:
         refresh.setInterval(25);
         connect(&refresh, &QTimer::timeout, this, [this] { flush(); });
         refresh.start();
+        QTimer::singleShot(1800, this, [this] {
+            if (document()->isEmpty() && child && WaitForSingleObject(child, 0) == WAIT_TIMEOUT)
+                setPlaceholderText(tr("Shell connected. Click here and type a command."));
+        });
     }
     ~TerminalSession() override {
         refresh.stop();
@@ -134,6 +140,7 @@ private:
     DWORD startError = 0;
     QString escape;
     int mode = 0;
+    bool closedShown = false;
 
     bool start(const QString &program, const QString &arguments, const QString &directory) {
         if (program.isEmpty()) { startError = ERROR_FILE_NOT_FOUND; return false; }
@@ -192,7 +199,13 @@ private:
             std::lock_guard lock(data->mutex);
             bytes.swap(data->incoming);
         }
-        if (bytes.isEmpty()) return;
+        if (bytes.isEmpty()) {
+            if (child && WaitForSingleObject(child, 0) == WAIT_OBJECT_0 && !closedShown) {
+                closedShown = true;
+                appendPlainText(tr("[Shell exited. Open a new tab to restart.]"));
+            }
+            return;
+        }
         const QString text = decode(bytes);
         auto cursor = outputCursor.isNull() ? QTextCursor(document()) : outputCursor;
         cursor.beginEditBlock();
@@ -205,7 +218,10 @@ private:
                     const auto count = ok ? qBound(1, n, 1000) : 1;
                     if (c == 'D') cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, count);
                     else if (c == 'C') cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, count);
-                    else if (c == 'K') {
+                    else if (c == 'G') {
+                        cursor.movePosition(QTextCursor::StartOfBlock);
+                        cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, count - 1);
+                    } else if (c == 'K') {
                         cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
                         cursor.removeSelectedText();
                     } else if (c == 'J' && n == 2) {
@@ -260,6 +276,7 @@ public:
         controls->addWidget(&profile);
 #ifdef Q_OS_WIN
         profile.addItems({"PowerShell", "Command Prompt", "WSL", "Bash", "C shell"});
+        controls->addWidget(new QLabel(tr("Select a shell, then choose New tab or Split."), this));
 #endif
         for (const auto &item : {tr("New tab"), tr("Split"), tr("Close pane")}) {
             auto *button = new QPushButton(item, this);
@@ -316,6 +333,7 @@ private:
             arguments = "-NoLogo";
         } else if (name == "Command Prompt") {
             program = QStandardPaths::findExecutable("cmd.exe");
+            arguments = "/D";
         } else if (name == "WSL") {
             program = QStandardPaths::findExecutable("wsl.exe");
         } else if (name == "Bash") {
@@ -334,7 +352,7 @@ private:
             pane = new QSplitter(Qt::Horizontal, &tabs);
             tabs.setCurrentIndex(tabs.addTab(pane, name));
         }
-        auto *session = new TerminalSession(program, arguments, directory, pane);
+        auto *session = new TerminalSession(program, arguments, QFileInfo(directory).isDir() ? directory : QString(), pane);
         pane->addWidget(session);
         session->setFocus();
 #else

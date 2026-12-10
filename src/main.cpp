@@ -1,3 +1,5 @@
+#include <QStyleHints>
+#include <QToolBar>
 #include "terminal.hpp"
 #include <functional>
 #include <memory>
@@ -614,7 +616,6 @@ class Window : public QMainWindow {
 public:
     Window() : outline(this) {
         defaultFont = qApp->font();
-        defaultStyle = qApp->style()->objectName();
         defaultPalette = qApp->palette();
         resize(1130, 760);
         setWindowTitle(QStringLiteral("MyEd Native"));
@@ -759,11 +760,7 @@ public:
             problems.clear();
         });
         auto *tools = menuBar()->addMenu(tr("&Terminal"));
-        tools->addAction(tr("Open Terminal"), this, [this] {
-            syncConsole();
-            terminalDock->show();
-            terminal.activate();
-        });
+        tools->addAction(tr("Open Terminal"), QKeySequence("Ctrl+`"), this, [this] { showTerminal(); });
         tools->addAction(tr("Open Task Console"), this, [this, consoleDock] {
             consoleDock->show();
             console.focusInput();
@@ -772,9 +769,34 @@ public:
         tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
         statusBar()->addPermanentWidget(&editorStatus);
         addDocument({}, {});
+        auto *panels = addToolBar(tr("Panels"));
+        panels->setObjectName("PanelShortcuts");
+        panels->setMovable(false);
+        panels->addAction(tr("Preferences"), this, [this] { preferences(); });
+        panels->addAction(tr("Code Explorer"), this, [this, symbolsDock] {
+            symbolsDock->show();
+            symbolsDock->raise();
+            if (!outline.running()) statusBar()->showMessage(
+                tr("Open a saved source file and select Development > Start language server."), 7000);
+        });
+        panels->addAction(tr("Problems"), this, [problemsDock] {
+            problemsDock->show();
+            problemsDock->raise();
+        });
+        panels->addAction(tr("Terminal"), this, [this] { showTerminal(); });
+        const auto resetPanels = [this, symbolsDock, problemsDock] {
+            restoreState(defaultLayout, 1);
+            symbolsDock->show();
+            problemsDock->show();
+            terminalDock->show();
+        };
+        view->addAction(tr("Show development panels"), this, resetPanels);
         defaultLayout = saveState(1);
         applyStyle();
         applyAppearance();
+        connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
+            if (QSettings().value("preferences/theme", "System").toString() == "System") applyAppearance();
+        });
     }
 
     void restoreSession() {
@@ -920,12 +942,17 @@ private:
     QString outlineKind;
     QPalette defaultPalette;
     QFont defaultFont;
-    QString defaultStyle;
     QByteArray defaultLayout;
 
     void applyAppearance() {
         QSettings settings;
-        const auto theme = settings.value("preferences/theme", "System").toString();
+        auto theme = settings.value("preferences/theme", "System").toString();
+        if (theme == "System") {
+            const auto scheme = qApp->styleHints()->colorScheme();
+            theme = scheme == Qt::ColorScheme::Dark ||
+                (scheme == Qt::ColorScheme::Unknown && defaultPalette.color(QPalette::Window).lightness() < 128)
+                ? "Dark" : "Light";
+        }
         QPalette palette = defaultPalette;
         if (theme == "Light") {
             palette.setColor(QPalette::Window, QColor("#f1f1f1"));
@@ -949,7 +976,21 @@ private:
             palette.setColor(QPalette::Highlight, QColor("#365887"));
             palette.setColor(QPalette::PlaceholderText, QColor("#a0a0a0"));
         }
+        palette.setColor(QPalette::ToolTipBase, palette.color(QPalette::Window));
+        palette.setColor(QPalette::Disabled, QPalette::Text,
+                         QColor(theme == "Dark" ? "#a0a0a0" : "#616161"));
+        palette.setColor(QPalette::Disabled, QPalette::WindowText, palette.color(QPalette::Disabled, QPalette::Text));
         qApp->setPalette(palette);
+        qApp->setStyleSheet(QStringLiteral(
+            "QMenuBar, QMenu { background: %1; color: %2; }"
+            "QMenu { border: 1px solid %3; padding: 4px; }"
+            "QMenu::item, QMenuBar::item { padding: 5px 13px; }"
+            "QMenu::item:selected, QMenuBar::item:selected { background: %4; color: %5; }"
+            "QMenu::item:disabled { color: %6; }"
+            "QMenu::separator { height: 1px; background: %3; margin: 3px 7px; }")
+            .arg(palette.color(QPalette::Window).name(), palette.color(QPalette::WindowText).name(),
+                 palette.color(QPalette::Mid).name(), palette.color(QPalette::Highlight).name(),
+                 palette.color(QPalette::HighlightedText).name(), palette.color(QPalette::Disabled, QPalette::Text).name()));
         auto uiFont = defaultFont;
         uiFont.setPointSize(qBound(7, defaultFont.pointSize() + settings.value("preferences/uiZoom", 0).toInt(), 30));
         qApp->setFont(uiFont);
@@ -984,11 +1025,13 @@ private:
         dialog.setWindowTitle(tr("MyEd Preferences"));
         auto *form = new QFormLayout(&dialog);
         auto *theme = new QComboBox(&dialog);
-        for (const auto &name : QStringList{"System", "Light", "Dark"}) theme->addItem(tr(qPrintable(name)), name);
+        theme->addItem(tr("Follow system (default)"), "System");
+        theme->addItem(tr("Light"), "Light");
+        theme->addItem(tr("Dark"), "Dark");
         theme->setCurrentIndex(qMax(0, theme->findData(settings.value("preferences/theme", "System"))));
         form->addRow(tr("Theme"), theme);
         auto *style = new QComboBox(&dialog);
-        style->addItem(tr("System default"), "");
+        style->addItem(tr("Automatic (Fusion)"), "");
         for (const auto &name : QStyleFactory::keys()) style->addItem(name, name);
         style->setCurrentIndex(qMax(0, style->findData(settings.value("preferences/style", ""))));
         form->addRow(tr("Widget style"), style);
@@ -1043,7 +1086,7 @@ private:
     void applyStyle() {
         auto style = QSettings().value("preferences/style").toString();
         if (!style.isEmpty()) QApplication::setStyle(style);
-        else if (!defaultStyle.isEmpty()) QApplication::setStyle(defaultStyle);
+        else QApplication::setStyle("Fusion");
         defaultPalette = qApp->style()->standardPalette();
     }
     void showFind() {
@@ -1305,7 +1348,20 @@ private:
     }
     void requestDefinition() {
         const auto *doc = current();
-        if (!doc || doc->path.isEmpty() || serverKey(doc) != outlineKind) return;
+        if (!doc || serverKey(doc).isEmpty()) {
+            statusBar()->showMessage(tr("F12 works in saved C, C++, Python and Perl source files."), 8000);
+            return;
+        }
+        if (doc->path.isEmpty()) {
+            statusBar()->showMessage(tr("Save this source file before using Go to Definition."), 8000);
+            return;
+        }
+        if (!outline.running() || serverKey(doc) != outlineKind) {
+            startLanguageServer();
+            if (outline.running()) statusBar()->showMessage(
+                tr("Starting the language server. Press F12 when it is ready."), 8000);
+            return;
+        }
         const auto cursor = doc->source->textCursor();
         if (!outline.goToDefinition(cursor.blockNumber(), cursor.positionInBlock()))
             statusBar()->showMessage(tr("Start the language server before going to a definition."), 5000);
@@ -1395,6 +1451,12 @@ private:
         }
         syncConsole();
         statusBar()->showMessage(activeRoot);
+    }
+    void showTerminal() {
+        syncConsole();
+        terminalDock->show();
+        terminalDock->raise();
+        terminal.activate();
     }
     void syncConsole() {
         console.directory = activeRoot;
