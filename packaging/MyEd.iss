@@ -1,20 +1,21 @@
+#include "..\stage\MyEdVersion.iss"
 [Setup]
 AppId=MyEdNative
 AppName=MyEd Native
-AppVersion=0.1.0
+AppVersion={#MyEdVersion}
 DefaultDirName={localappdata}\Programs\MyEd Native
 DefaultGroupName=MyEd Native
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=MyEd-Native-Windows-x64-Setup
+OutputBaseFilename=MyEd-Native-{#MyEdVersion}-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\bin\MyEd.exe
 
 [Files]
-Source: "..\stage\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\stage\*"; DestDir: "{app}"; Excludes: "MyEdVersion.iss"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\MyEd Native"; Filename: "{app}\bin\MyEd.exe"
