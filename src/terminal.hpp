@@ -18,6 +18,7 @@
 #include <QStringConverter>
 #include <QTabWidget>
 #include <QTextCursor>
+#include <QTextBlock>
 #include <QTextCharFormat>
 #include <QWheelEvent>
 #include <QTimer>
