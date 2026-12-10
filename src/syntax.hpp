@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QApplication>
+#include <QPalette>
 
 struct SyntaxDefinition {
     QString id, name, lineComment, blockStart, blockEnd;
