@@ -9,6 +9,8 @@
 #include <QSettings>
 #include <QFileInfo>
 #include <QPlainTextEdit>
+#include <QPainter>
+#include <QElapsedTimer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSplitter>
@@ -49,8 +51,9 @@ public:
             std::array<char, 4096> buffer;
             DWORD size;
             while (ReadFile(output, buffer.data(), DWORD(buffer.size()), &size, nullptr) && size) {
-                std::lock_guard lock(state->mutex);
-                if (state->incoming.size() < 4 * 1024 * 1024) state->incoming.append(buffer.data(), size);
+                std::unique_lock lock(state->mutex);
+                state->outputSpace.wait(lock, [&] { return state->closing || state->incoming.size() < 256 * 1024; });
+                if (!state->closing) state->incoming.append(buffer.data(), size);
             }
             CloseHandle(output);
         });
@@ -64,14 +67,25 @@ public:
                     if (state->closing) break;
                     bytes.swap(state->outgoing);
                 }
-                DWORD written = 0;
-                if (!WriteFile(input, bytes.data(), DWORD(bytes.size()), &written, nullptr)) break;
+                qsizetype offset = 0;
+                while (offset < bytes.size()) {
+                    DWORD written = 0;
+                    if (!WriteFile(input, bytes.constData() + offset, DWORD(bytes.size() - offset), &written, nullptr)
+                        || !written) break;
+                    offset += written;
+                }
+                if (offset != bytes.size()) break;
             }
             CloseHandle(input);
         });
         inputPipe = nullptr;
-        refresh.setInterval(25);
-        connect(&refresh, &QTimer::timeout, this, [this] { flush(); });
+        blink.start();
+        refresh.setInterval(20);
+        connect(&refresh, &QTimer::timeout, this, [this] {
+            flush();
+            const bool next = !cursorBlinks || (blink.elapsed() / 500) % 2 == 0;
+            if (next != cursorPhase) { cursorPhase = next; viewport()->update(); }
+        });
         refresh.start();
         QTimer::singleShot(1800, this, [this] {
             if (document()->isEmpty() && child && WaitForSingleObject(child, 0) == WAIT_TIMEOUT)
@@ -89,6 +103,7 @@ public:
             data->closing = true;
         }
         data->changed.notify_one();
+        data->outputSpace.notify_one();
         if (inputPipe) CloseHandle(inputPipe);
         if (outputPipe) CloseHandle(outputPipe);
         auto input = std::move(writer);
@@ -102,6 +117,15 @@ public:
     }
 
 protected:
+    void paintEvent(QPaintEvent *event) override {
+        QPlainTextEdit::paintEvent(event);
+        if (!hasFocus() || !cursorVisible || !cursorPhase || closedShown || outputCursor.isNull()) return;
+        auto caret = cursorRect(outputCursor);
+        if (!viewport()->rect().intersects(caret)) return;
+        QPainter painter(viewport());
+        painter.fillRect(QRect(caret.left(), caret.top(), 2, caret.height()), palette().text());
+    }
+
     void wheelEvent(QWheelEvent *event) override {
         if (event->modifiers().testFlag(Qt::ControlModifier) && event->angleDelta().y()) {
             auto chosen = font();
@@ -123,10 +147,10 @@ protected:
         case Qt::Key_Backspace: forward("\x7f"); return;
         case Qt::Key_Tab: forward("\t"); return;
         case Qt::Key_Escape: forward("\x1b"); return;
-        case Qt::Key_Up: forward("\x1b[A"); return;
-        case Qt::Key_Down: forward("\x1b[B"); return;
-        case Qt::Key_Right: forward("\x1b[C"); return;
-        case Qt::Key_Left: forward("\x1b[D"); return;
+        case Qt::Key_Up: forward(applicationCursor ? "\x1bOA" : "\x1b[A"); return;
+        case Qt::Key_Down: forward(applicationCursor ? "\x1bOB" : "\x1b[B"); return;
+        case Qt::Key_Right: forward(applicationCursor ? "\x1bOC" : "\x1b[C"); return;
+        case Qt::Key_Left: forward(applicationCursor ? "\x1bOD" : "\x1b[D"); return;
         case Qt::Key_Delete: forward("\x1b[3~"); return;
         case Qt::Key_Home: forward("\x1b[H"); return;
         case Qt::Key_End: forward("\x1b[F"); return;
@@ -139,7 +163,7 @@ protected:
 private:
     struct Buffers {
         std::mutex mutex;
-        std::condition_variable changed;
+        std::condition_variable changed, outputSpace;
         QByteArray incoming, outgoing;
         bool closing = false;
     };
@@ -152,7 +176,12 @@ private:
     DWORD startError = 0;
     QString escape;
     int mode = 0;
-    bool closedShown = false;
+    bool closedShown = false, cursorVisible = true, cursorBlinks = true;
+    bool cursorPhase = true, applicationCursor = false;
+    QElapsedTimer blink;
+    int savedRow = 0, savedColumn = 0;
+    static constexpr int screenRows = 32, screenColumns = 120;
+    int screenTop() const { return qMax(0, document()->blockCount() - screenRows); }
 
     bool start(const QString &program, const QString &arguments, const QString &directory) {
         if (program.isEmpty()) { startError = ERROR_FILE_NOT_FOUND; return false; }
@@ -164,7 +193,7 @@ private:
             if (pseudoOutput) CloseHandle(pseudoOutput);
             return false;
         }
-        const HRESULT result = CreatePseudoConsole(COORD{120, 32}, pseudoInput, pseudoOutput, 0, &pseudo);
+        const HRESULT result = CreatePseudoConsole(COORD{screenColumns, screenRows}, pseudoInput, pseudoOutput, 0, &pseudo);
         CloseHandle(pseudoInput);
         CloseHandle(pseudoOutput);
         if (FAILED(result)) { startError = HRESULT_CODE(result); return false; }
@@ -201,6 +230,8 @@ private:
             std::lock_guard lock(data->mutex);
             if (data->outgoing.size() > 1024 * 1024) return;
             data->outgoing.append(bytes);
+            blink.restart();
+            cursorPhase = true;
         }
         data->changed.notify_one();
     }
@@ -253,12 +284,87 @@ private:
         }
     }
 
+    void moveToCell(QTextCursor &cursor, int row, int column) {
+        row = qBound(0, row, screenTop() + screenRows - 1);
+        column = qBound(0, column, screenColumns - 1);
+        if (row >= document()->blockCount()) {
+            cursor.movePosition(QTextCursor::End);
+            while (row >= document()->blockCount()) cursor.insertBlock();
+        }
+        const auto block = document()->findBlockByNumber(row);
+        cursor.setPosition(block.position() + qMin(column, block.length() - 1));
+        if (column >= block.length()) cursor.insertText(QString(column - block.length() + 1, ' '), outputFormat);
+    }
+
+    void applyCsi(QTextCursor &cursor, QChar command) {
+        if (escape.startsWith('?')) {
+            if (command != 'h' && command != 'l') return;
+            const bool enabled = command == 'h';
+            const auto options = escape.mid(1).split(';');
+            if (options.contains("1")) applicationCursor = enabled;
+            if (options.contains("12")) cursorBlinks = enabled;
+            if (options.contains("25")) cursorVisible = enabled;
+            return;
+        }
+        const auto parameters = escape.split(';');
+        const auto number = [&parameters](int index) { return parameters.value(index).toInt(); };
+        const auto count = [&number](int index) { return qBound(1, number(index), 1000); };
+        const int row = cursor.blockNumber(), column = cursor.positionInBlock();
+        if (command == 'm') applySgr(escape);
+        else if (command == 'H' || command == 'f') moveToCell(cursor, screenTop() + count(0) - 1, count(1) - 1);
+        else if (command == 'A') moveToCell(cursor, qMax(screenTop(), row - count(0)), column);
+        else if (command == 'B' || command == 'e') moveToCell(cursor, row + count(0), column);
+        else if (command == 'C' || command == 'a') moveToCell(cursor, row, column + count(0));
+        else if (command == 'D') moveToCell(cursor, row, column - count(0));
+        else if (command == 'E') moveToCell(cursor, row + count(0), 0);
+        else if (command == 'F') moveToCell(cursor, qMax(screenTop(), row - count(0)), 0);
+        else if (command == 'G' || command == '`') moveToCell(cursor, row, count(0) - 1);
+        else if (command == 'd') moveToCell(cursor, screenTop() + count(0) - 1, column);
+        else if (command == 's') { savedRow = row - screenTop(); savedColumn = column; }
+        else if (command == 'u') moveToCell(cursor, screenTop() + savedRow, savedColumn);
+        else if (command == 'K') {
+            const int start = cursor.block().position();
+            const int end = start + cursor.block().length() - 1;
+            const int position = cursor.position();
+            if (number(0) == 0) {
+                cursor.setPosition(end, QTextCursor::KeepAnchor);
+                cursor.removeSelectedText();
+            } else if (number(0) == 1 || number(0) == 2) {
+                cursor.setPosition(start);
+                cursor.setPosition(number(0) == 1 ? qMin(end, position + 1) : end, QTextCursor::KeepAnchor);
+                cursor.insertText(QString(number(0) == 1 ? qMin(column + 1, end - start) : column, ' '));
+                cursor.setPosition(start + column);
+            }
+        } else if (command == 'J') {
+            if (number(0) == 0) {
+                cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+                cursor.removeSelectedText();
+            } else if (number(0) == 2 || number(0) == 3) {
+                cursor.select(QTextCursor::Document);
+                cursor.removeSelectedText();
+            }
+        } else if (command == 'P' || command == 'X' || command == '@') {
+            const int length = qMin(count(0), screenColumns - qMin(column, screenColumns));
+            if (command != '@') {
+                const int remaining = cursor.block().length() - 1 - column;
+                cursor.setPosition(cursor.position() + qMin(length, remaining), QTextCursor::KeepAnchor);
+            }
+            if (command == 'P') cursor.removeSelectedText();
+            else {
+                const int pos = cursor.selectionStart();
+                cursor.insertText(QString(length, ' '), outputFormat);
+                cursor.setPosition(pos);
+            }
+        }
+    }
+
     void flush() {
         QByteArray bytes;
         {
             std::lock_guard lock(data->mutex);
             bytes.swap(data->incoming);
         }
+        data->outputSpace.notify_one();
         if (bytes.isEmpty()) {
             if (child && WaitForSingleObject(child, 0) == WAIT_OBJECT_0 && !closedShown) {
                 closedShown = true;
@@ -266,29 +372,17 @@ private:
             }
             return;
         }
-        const QString text = decode(bytes);
+        render(decode(bytes));
+    }
+
+    void render(const QString &text) {
         auto cursor = outputCursor.isNull() ? QTextCursor(document()) : outputCursor;
         cursor.beginEditBlock();
         for (auto c : text) {
             const auto code = c.unicode();
             if (mode == 2) {
                 if (code >= 0x40 && code <= 0x7e) {
-                    bool ok;
-                    const auto n = escape.section(';', 0, 0).toInt(&ok);
-                    const auto count = ok ? qBound(1, n, 1000) : 1;
-                    if (c == 'm') applySgr(escape);
-                    else if (c == 'D') cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, count);
-                    else if (c == 'C') cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, count);
-                    else if (c == 'G') {
-                        cursor.movePosition(QTextCursor::StartOfBlock);
-                        cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, count - 1);
-                    } else if (c == 'K') {
-                        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-                        cursor.removeSelectedText();
-                    } else if (c == 'J' && n == 2) {
-                        cursor.select(QTextCursor::Document);
-                        cursor.removeSelectedText();
-                    }
+                    applyCsi(cursor, c);
                     mode = 0;
                 } else if (escape.size() < 32) escape += c;
                 else mode = 0;
@@ -307,11 +401,15 @@ private:
             if (code == 27) { mode = 1; continue; }
             if (code == 13) cursor.movePosition(QTextCursor::StartOfBlock);
             else if (code == 10) {
+                const int column = cursor.positionInBlock();
                 if (!cursor.movePosition(QTextCursor::NextBlock)) {
                     cursor.movePosition(QTextCursor::EndOfBlock);
                     cursor.insertBlock();
                 }
-            } else if (code == 8) cursor.movePosition(QTextCursor::Left);
+                moveToCell(cursor, cursor.blockNumber(), column);
+            } else if (code == 8) {
+                if (!cursor.atBlockStart()) cursor.movePosition(QTextCursor::PreviousCharacter);
+            }
             else if (code >= 32 || code == 9) {
                 if (!cursor.atBlockEnd()) cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
                 cursor.insertText(QString(c), outputFormat);
@@ -319,11 +417,23 @@ private:
         }
         cursor.endEditBlock();
         outputCursor = cursor;
+        viewport()->update();
         if (!textCursor().hasSelection()) {
             setTextCursor(cursor);
             ensureCursorVisible();
         }
     }
+public:
+    static bool verifyRedraw() {
+        TerminalSession terminal({}, {}, {}, nullptr);
+        terminal.clear();
+        terminal.render("> ls\r\nfiles\r\n> python3 main.py");
+        terminal.render("\x1b[3;3H\x1b[Kls");
+        if (terminal.toPlainText() != "> ls\nfiles\n> ls") return false;
+        terminal.render("\x1b[2D\x1b[Kpython3 main.py");
+        return terminal.toPlainText() == "> ls\nfiles\n> python3 main.py";
+    }
+private:
     QTextCursor outputCursor;
     QTextCharFormat outputFormat;
 };

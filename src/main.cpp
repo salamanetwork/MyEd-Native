@@ -1544,6 +1544,15 @@ public:
         tools->addAction(tr("Stop Task Command"), this, [this] { console.stop(); });
         tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
         addEditorMenus(file, edit, view, development, tools);
+        auto *help = menuBar()->addMenu(tr("&Help"));
+        help->addAction(tr("Project website"), this, [] {
+            QDesktopServices::openUrl(QUrl("https://www.salamanetwork.com"));
+        });
+        help->addAction(tr("Report an issue"), this, [] {
+            QDesktopServices::openUrl(QUrl("https://github.com/salamanetwork/MyEd-Native/issues"));
+        });
+        help->addSeparator();
+        help->addAction(tr("About MyEd…"), this, [this] { showAbout(); });
         auto *dockMenu = view->addMenu(tr("Panels"));
         auto *panelStrip = new QWidget(this);
         auto *stripLayout = new QHBoxLayout(panelStrip);
@@ -2810,9 +2819,39 @@ private:
         tabs.setTabText(tabs.indexOf(doc), name + (doc->source->document()->isModified() ? "*" : ""));
         updateTitle();
     }
+    void showAbout() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("About MyEd Native"));
+        dialog.resize(490, 270);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *pages = new QTabWidget(&dialog);
+        layout->addWidget(pages);
+        const auto addPage = [pages](const QString &title, const QString &html) {
+            auto *page = new QTextBrowser(pages);
+            page->setOpenExternalLinks(true);
+            page->setHtml(html);
+            pages->addTab(page, title);
+        };
+        addPage(tr("About"), tr("<h2>MyEd Native %1</h2>"
+            "<p>Open-source code and Markdown editor</p>"
+            "<p>Copyright © 2026 Ahmed Salama</p>"
+            "<p><a href='https://www.salamanetwork.com'>www.salamanetwork.com</a><br>"
+            "<a href='https://github.com/salamanetwork/MyEd-Native'>MyEd Native on GitHub</a></p>")
+            .arg(QCoreApplication::applicationVersion().toHtmlEscaped()));
+        addPage(tr("Technology"), tr("<h3>Technology</h3><ul>"
+            "<li>C++20 and Qt Widgets (Qt %1)</li>"
+            "<li>Windows ConPTY for integrated shell sessions</li>"
+            "<li>Language Server Protocol for code navigation and completion</li>"
+            "<li>CMake, GitHub Actions and Inno Setup</li>"
+            "<li>Fira Code font, SIL Open Font License</li></ul>").arg(QString::fromLatin1(qVersion())));
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.exec();
+    }
     void updateTitle() {
-        setWindowTitle(current() ? tabs.tabText(tabs.currentIndex()) + QStringLiteral(" — MyEd Native")
-                                 : QStringLiteral("MyEd Native"));
+        const auto name = QStringLiteral("MyEd Native %1").arg(QCoreApplication::applicationVersion());
+        setWindowTitle(current() ? tabs.tabText(tabs.currentIndex()) + QStringLiteral(" — ") + name : name);
     }
     void openFile(const QString &path, bool report = true) {
         QFileInfo info(path);
@@ -2892,6 +2931,7 @@ private:
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("MyEd Native"));
+    app.setApplicationVersion(QStringLiteral("0.1.1"));
     app.setOrganizationName(QStringLiteral("MyEd"));
     QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() + "/fonts/FiraCode-Medium.ttf");
     loadSyntaxDefinitions();
@@ -2945,6 +2985,7 @@ int main(int argc, char **argv) {
         if (console.process.state() != QProcess::NotRunning || !console.output.toPlainText().isEmpty())
             return 1;
 #ifdef Q_OS_WIN
+        if (!TerminalSession::verifyRedraw()) return 29;
         const auto command = QStringLiteral("Write-Output ('MYED_' + 'COMMAND_OK')");
 #else
         const auto command = QStringLiteral("printf 'MYED_%s' COMMAND_OK");
