@@ -342,6 +342,13 @@ public:
         completionDocs.setAttribute(Qt::WA_TransparentForMouseEvents);
         connect(completion.popup()->selectionModel(), &QItemSelectionModel::currentChanged,
                 this, [this](const QModelIndex &item) { showCompletionDocs(item); });
+        signatureTip.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+        signatureTip.setAttribute(Qt::WA_ShowWithoutActivating);
+        signatureTip.setAttribute(Qt::WA_TransparentForMouseEvents);
+        signatureTip.setTextFormat(Qt::RichText);
+        signatureTip.setWordWrap(true);
+        signatureTip.setAutoFillBackground(true);
+        signatureTip.setMargin(10);
         viewport()->setMouseTracking(true);
         hoverTimer.setSingleShot(true);
         hoverTimer.setInterval(420);
@@ -358,7 +365,7 @@ public:
                     setTextCursor(cursor);
                 });
         completionTimer.setSingleShot(true);
-        completionTimer.setInterval(110);
+        completionTimer.setInterval(45);
         connect(&completionTimer, &QTimer::timeout, this, [this] {
             if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
         });
@@ -428,30 +435,33 @@ public:
         const auto prefix = completionPrefix();
         const QSettings options;
         auto words = server;
-        if (!prefix.isEmpty()) {
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock() - prefix.size());
+        const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
+        if (!member && !prefix.isEmpty()) {
             if (options.value("editor/keywordCompletion", true).toBool()) words += Syntax::keywords(editorLanguage);
             if (options.value("editor/wordCompletion", true).toBool()) {
                 static const QRegularExpression identifier(R"([\p{L}_][\p{L}\p{N}_]*)");
-                auto matches = identifier.globalMatch(toPlainText().left(256 * 1024));
-                QSet<QString> matchesForPrefix;
-                while (matches.hasNext() && matchesForPrefix.size() < 250) {
-                    const auto word = matches.next().captured();
-                    if (word.startsWith(prefix, Qt::CaseInsensitive)) matchesForPrefix.insert(word);
-                }
-                words += matchesForPrefix.values();
+                const int start = qMax(0, cursor.position() - 4096);
+                QTextCursor nearby(document());
+                nearby.setPosition(start);
+                nearby.setPosition(qMin(document()->characterCount() - 1, cursor.position() + 2048),
+                    QTextCursor::KeepAnchor);
+                const auto text = nearby.selectedText();
+                auto matches = identifier.globalMatch(text);
+                while (matches.hasNext()) words.append(matches.next().captured());
             }
             if (workspaceCompletions) words += workspaceCompletions(editorLanguage);
         }
-        words.removeDuplicates();
-        if (!prefix.isEmpty()) words.removeAll(prefix);
-        if (words.size() > 2000) {
-            QStringList matched;
-            for (const auto &word : words) {
-                if (word.startsWith(prefix, Qt::CaseInsensitive)) matched.append(word);
-                if (matched.size() >= 2000) break;
-            }
-            words = matched;
+        QStringList matched;
+        QSet<QString> seen;
+        for (const auto &word : words) {
+            if (word == prefix || !word.startsWith(prefix, Qt::CaseInsensitive) || seen.contains(word)) continue;
+            seen.insert(word);
+            matched.append(word);
+            if (matched.size() == 100) break;
         }
+        words = matched;
         suggestions.clear();
         for (const auto &word : words) {
             const auto item = completionItems.value(word);
@@ -479,6 +489,20 @@ public:
         }
     }
 
+    void hideSignature() { signatureTip.hide(); }
+    void showSignature(const QString &html) {
+        const auto point = viewport()->mapToGlobal(cursorRect().topLeft());
+        const auto *display = QGuiApplication::screenAt(point);
+        if (!display) return;
+        const auto bounds = display->availableGeometry();
+        const int width = qMin(550, bounds.width());
+        signatureTip.setText(html);
+        signatureTip.resize(width, qBound(46, signatureTip.heightForWidth(width), 245));
+        int y = point.y() - signatureTip.height() - 6;
+        if (y < bounds.top()) y = point.y() + cursorRect().height() + 6;
+        signatureTip.move(qBound(bounds.left(), point.x(), bounds.right() - width + 1), y);
+        signatureTip.show();
+    }
     QHash<QString, QJsonObject> completionItems;
     std::function<void(Editor *, int, bool, bool)> inspectSymbol;
     void displayHover(int position, const QString &text) {
@@ -540,7 +564,13 @@ protected:
         QPlainTextEdit::leaveEvent(event);
     }
 
+    void focusOutEvent(QFocusEvent *event) override {
+        if (!completion.popup()->isVisible()) hideSignature();
+        QPlainTextEdit::focusOutEvent(event);
+    }
+
     void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Escape) hideSignature();
         if (completion.popup()->isVisible()) {
             switch (event->key()) {
             case Qt::Key_Enter: case Qt::Key_Return: case Qt::Key_Tab:
@@ -594,7 +624,7 @@ protected:
         completionTimer.stop();
         const auto last = typed.back();
         const auto cursor = textCursor();
-        const auto left = cursor.block().text().left(cursor.positionInBlock());
+        const auto left = cursor.block().text().left(cursor.positionInBlock() - completionPrefix().size());
         const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
         const auto settings = QSettings();
         if (settings.value("editor/automaticCompletion", true).toBool() &&
@@ -755,6 +785,7 @@ private:
     Minimap minimap{this};
     QStandardItemModel suggestions;
     QLabel completionDocs{this};
+    QLabel signatureTip{this};
     QTimer hoverTimer;
     QPoint hoverPoint;
     int hoverToken = -1;
@@ -985,6 +1016,7 @@ public:
         completionRevision.clear();
         signatureRevision.clear();
         wantedCompletion = {};
+        wantedSignature = {};
         stopping = false;
         process.setWorkingDirectory(directory);
         auto environment = QProcessEnvironment::systemEnvironment();
@@ -1033,7 +1065,7 @@ public:
     }
     bool requestHover(int line, int column, quint64 sequence) {
         if (!ready || currentUri.isEmpty()) return false;
-        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (debounce.isActive()) synchronize(false);
         if (hoverRevision.size() >= 32) hoverRevision.clear();
         hoverRevision.insert(++requestId, {revision, sequence});
         send("textDocument/hover", {{"textDocument", QJsonObject{{"uri", currentUri}}},
@@ -1047,7 +1079,7 @@ public:
             wantedCompletion = {line, column, sequence};
             return true;
         }
-        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (debounce.isActive()) synchronize(false);
         if (completionRevision.size() >= 64) completionRevision.clear();
         completionRevision.insert(++requestId, {revision, sequence});
         send("textDocument/completion", {{"textDocument", QJsonObject{{"uri", currentUri}}},
@@ -1056,8 +1088,9 @@ public:
         return true;
     }
     bool requestSignature(int line, int column, quint64 sequence) {
-        if (!ready || currentUri.isEmpty()) return false;
-        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (!running() || currentUri.isEmpty()) return false;
+        if (!ready) { wantedSignature = {line, column, sequence}; return true; }
+        if (debounce.isActive()) synchronize(false);
         if (signatureRevision.size() >= 32) signatureRevision.clear();
         signatureRevision.insert(++requestId, {revision, sequence});
         send("textDocument/signatureHelp", {{"textDocument", QJsonObject{{"uri", currentUri}}},
@@ -1085,7 +1118,7 @@ private:
     QHash<int, QPair<int, quint64>> completionRevision;
     QHash<int, QPair<int, quint64>> signatureRevision;
     struct QueuedCompletion { int line = 0, column = 0; quint64 sequence = 0; };
-    QueuedCompletion wantedCompletion;
+    QueuedCompletion wantedCompletion, wantedSignature;
 
     void send(const QString &method, const QJsonObject &params, int id = 0) {
         QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}};
@@ -1097,18 +1130,20 @@ private:
         const auto packet = QJsonDocument(message).toJson(QJsonDocument::Compact);
         process.write("Content-Length: " + QByteArray::number(packet.size()) + "\r\n\r\n" + packet);
     }
-    void synchronize() {
+    int syncedRevision = -1;
+    void synchronize(bool withSymbols = true) {
         if (openUri != currentUri) {
             if (!openUri.isEmpty()) send("textDocument/didClose", {{"textDocument", QJsonObject{{"uri", openUri}}}});
             openUri = currentUri;
             version = 0;
             if (!openUri.isEmpty()) send("textDocument/didOpen", {{"textDocument",
                 QJsonObject{{"uri", openUri}, {"languageId", language}, {"version", ++version}, {"text", source}}}});
-        } else if (!openUri.isEmpty()) {
+        } else if (!openUri.isEmpty() && syncedRevision != revision) {
             send("textDocument/didChange", {{"textDocument", QJsonObject{{"uri", openUri}, {"version", ++version}}},
                 {"contentChanges", QJsonArray{QJsonObject{{"text", source}}}}});
         }
-        if (openUri.isEmpty()) return;
+        syncedRevision = revision;
+        if (openUri.isEmpty() || !withSymbols) return;
         if (requestRevision.size() > 64) requestRevision.clear();
         requestRevision.insert(++requestId, revision);
         send("textDocument/documentSymbol", {{"textDocument", QJsonObject{{"uri", openUri}}}}, requestId);
@@ -1174,6 +1209,9 @@ private:
             const auto queued = wantedCompletion;
             wantedCompletion = {};
             if (queued.sequence) requestCompletions(queued.line, queued.column, queued.sequence);
+            const auto call = wantedSignature;
+            wantedSignature = {};
+            if (call.sequence) requestSignature(call.line, call.column, call.sequence);
         } else if (hoverRevision.contains(id.toInt())) {
             const auto query = hoverRevision.take(id.toInt());
             if (query.first == revision) hover(query.second, response.value("result").toObject().value("contents"));
@@ -1306,32 +1344,32 @@ public:
                 current()->source != signatureEditor || signatureEditor->textCursor().position() != signaturePosition) return;
             const auto signatures = result.value("signatures").toArray();
             const auto index = result.value("activeSignature").toInt();
-            if (index < 0 || index >= signatures.size()) {
-                parameterHelp.setText(tr("No signature at the cursor."));
-                return;
-            }
+            if (index < 0 || index >= signatures.size()) { signatureEditor->hideSignature(); return; }
             const auto signature = signatures.at(index).toObject();
             const auto label = signature.value("label").toString();
             const auto arguments = signature.value("parameters").toArray();
             const auto active = signature.value("activeParameter").toInt(result.value("activeParameter").toInt());
-            auto help = label;
+            auto highlighted = label.toHtmlEscaped();
+            QString parameterDocs;
             if (active >= 0 && active < arguments.size()) {
                 const auto parameter = arguments.at(active).toObject();
                 const auto name = parameter.value("label");
-                auto display = name.toString();
                 const auto span = name.toArray();
-                if (span.size() == 2) {
-                    const int start = span.at(0).toInt(-1), end = span.at(1).toInt(-1);
-                    if (start >= 0 && end >= start && end <= label.size()) display = label.mid(start, end - start);
-                }
-                if (!display.isEmpty()) help += tr("\n\nCurrent parameter: %1").arg(display);
-                const auto docs = parameter.value("documentation");
-                const auto description = docs.isString() ? docs.toString() : docs.toObject().value("value").toString();
-                if (!description.isEmpty()) help += "\n" + description;
+                const auto text = name.toString();
+                const int searchStart = qMax(0, int(label.indexOf('(')) + 1);
+                const auto start = span.size() == 2 ? span.at(0).toInt(-1) : label.indexOf(text, searchStart);
+                const auto end = span.size() == 2 ? span.at(1).toInt(-1) : start + text.size();
+                if (start >= 0 && end > start && end <= label.size())
+                    highlighted = label.left(start).toHtmlEscaped() + "<b><u>"
+                        + label.mid(start, end - start).toHtmlEscaped() + "</u></b>" + label.mid(end).toHtmlEscaped();
+                parameterDocs = lspText(parameter.value("documentation"));
             }
-            parameterHelp.setText(help);
-            parametersDock->show();
-            parametersDock->raise();
+            const auto docs = lspText(signature.value("documentation"));
+            QString html = "<code>" + highlighted + "</code>";
+            for (const auto &part : {parameterDocs, docs})
+                if (!part.isEmpty()) html += "<br><br>" + part.left(650).toHtmlEscaped().replace('\n', "<br>");
+            signatureEditor->showSignature(html);
+            parameterHelp.setText(label + "\n\n" + parameterDocs + "\n" + docs);
         };
 
         auto *file = menuBar()->addMenu(tr("&File"));
@@ -1692,17 +1730,15 @@ private:
     void requestSignature(bool explicitRequest) {
         auto *doc = current();
         if (!doc) return;
+        if (serverKey(doc).isEmpty() || doc->path.isEmpty()) return;
+        if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer(false);
         const auto cursor = doc->source->textCursor();
         signatureEditor = doc->source;
         signaturePosition = cursor.position();
-        const bool requested = outlineKind == serverKey(doc) &&
+        if (outlineKind == serverKey(doc))
             outline.requestSignature(cursor.blockNumber(), cursor.positionInBlock(), ++signatureId);
-        if (explicitRequest) {
-            parameterHelp.setText(requested ? tr("Waiting for the language server…")
-                : tr("Start the language server for this document to get parameter help."));
-            parametersDock->show();
-            parametersDock->raise();
-        }
+        if (explicitRequest && !outline.running())
+            statusBar()->showMessage(tr("Start the language server to see the function signature."), 5000);
     }
     void selectSyntax(const QString &language) {
         if (auto *doc = current()) {
@@ -2629,6 +2665,7 @@ private:
                 const auto cursor = doc->source->textCursor();
                 const auto left = cursor.block().text().left(cursor.positionInBlock());
                 if (left.endsWith('(') || left.endsWith(',')) requestSignature(false);
+                else if (left.endsWith(')') || left.trimmed().isEmpty()) doc->source->hideSignature();
             });
         });
         doc->source->setContextMenuPolicy(Qt::CustomContextMenu);
