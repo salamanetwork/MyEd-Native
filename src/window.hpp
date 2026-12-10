@@ -5,6 +5,7 @@
 #include "outline_client.hpp"
 #include "terminal.hpp"
 #include <QMainWindow>
+#include <QDockWidget>
 #include <QFileSystemModel>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -14,7 +15,6 @@
 #include <memory>
 
 class QCheckBox;
-class QDockWidget;
 class QMenu;
 
 struct Project { QString file; QString name; QString root; };
