@@ -1,0 +1,145 @@
+#pragma once
+
+#include "document.hpp"
+#include "command_console.hpp"
+#include "outline_client.hpp"
+#include "terminal.hpp"
+#include <QMainWindow>
+#include <QFileSystemModel>
+#include <QTreeView>
+#include <QTreeWidget>
+#include <QListWidget>
+#include <QDirIterator>
+#include <QPointer>
+#include <memory>
+
+class QCheckBox;
+class QDockWidget;
+class QMenu;
+
+struct Project { QString file; QString name; QString root; };
+
+class Window : public QMainWindow {
+public:
+    Window();
+
+    void restoreLayout();
+
+    void restoreSession();
+
+    void closeFolder();
+
+    void closeWorkspace();
+
+    void closeProject();
+
+    bool verifyContexts();
+
+    Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
+    bool loadWorkspace(const QString &path, bool report = true);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    QTabWidget tabs;
+    QTreeView tree;
+    QFileSystemModel model;
+    QListWidget projectsView;
+    CommandConsole console;
+    TerminalPanel terminal;
+    QDockWidget *folderDock;
+    QDockWidget *terminalDock;
+    QAction *closeFolderAction = nullptr;
+    QAction *closeWorkspaceAction = nullptr;
+    QAction *closeProjectAction = nullptr;
+    QList<Project> projects;
+    QString workspace;
+    QString standaloneFolder;
+    QString activeRoot;
+    QLabel editorStatus;
+    QDialog *searchDock = nullptr;
+    QLineEdit *queryEdit = nullptr;
+    QCheckBox *caseCheck = nullptr, *wordCheck = nullptr, *regexCheck = nullptr;
+    QLabel *searchFeedback = nullptr;
+    QTreeWidget symbols, problems;
+    QPointer<Editor> hoverEditor;
+    quint64 hoverId = 0;
+    int hoverPosition = -1;
+    quint64 completionId = 0, completionGeneration = 0;
+    int completionPosition = -1;
+    QPointer<Editor> completionEditor;
+    QString indexRoot;
+    QHash<QString, QSet<QString>> projectSymbols;
+    std::unique_ptr<QDirIterator> indexFiles;
+    QTimer indexTimer;
+    int indexedFiles = 0;
+
+    void indexWorkspace();
+    void scanWorkspace();
+    QAction *menuBarToggle = nullptr;
+    QLabel parameterHelp;
+    QDockWidget *parametersDock = nullptr;
+    QPointer<Editor> signatureEditor;
+    int signaturePosition = -1;
+    quint64 signatureId = 0;
+    void requestSignature(bool explicitRequest);
+    void selectSyntax(const QString &language);
+    void importSyntax();
+    void transformSelection(const std::function<QString(QString)> &transform);
+    void quickOpen();
+    void showProjectSearch();
+    void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
+    OutlineClient outline;
+    QString outlineKind;
+    QPalette defaultPalette;
+    QFont defaultFont;
+    QByteArray defaultLayout;
+
+    void applyAppearance();
+    QFont codeFont() const;
+    void zoomUi(int step);
+    void preferences();
+    void applyStyle();
+    void showFind();
+    void findNext(bool backwards = false);
+
+    bool writeDefinition(const QString &path, const QJsonObject &definition);
+    void createProject();
+    void saveProject();
+    void saveWorkspace(bool create = false);
+    void saveLayout();
+    void openLayout();
+    static QString languageId(const Document *doc);
+    static QString serverKey(const Document *doc);
+    void startLanguageServer(bool interactive = true);
+    void configureServer();
+    void refreshOutline(bool clear = true);
+    QLineEdit symbolFilter;
+    void filterSymbols();
+    void addSymbols(const QJsonArray &values, QTreeWidgetItem *parent = nullptr, int depth = 0);
+    void showDiagnostics(const QJsonArray &entries);
+    void requestDefinition(bool declaration = false);
+    void displayDefinition(const QJsonValue &result);
+    void navigateSymbol(QTreeWidgetItem *item);
+    void navigatePosition(int line, int column);
+
+    QDockWidget *dock(const QString &title, QWidget *content, Qt::DockWidgetArea area);
+    static QJsonObject loadObject(const QString &path);
+    static Project readProject(const QString &path);
+    void setProjects(const QList<Project> &next, int row = -1);
+    void updateContext();
+    void showTerminal();
+    void syncConsole();
+    void problem(const QString &message);
+    void addDocument(const QString &path, const QString &text);
+    void updateEditorStatus();
+    void label(Document *doc);
+    void showAbout();
+    void updateTitle();
+    void openFile(const QString &path, bool report = true);
+    bool save(Document *doc, bool as = false);
+    bool confirm(Document *doc);
+    void closeTab(int index);
+    void setMode(bool source, bool preview);
+};

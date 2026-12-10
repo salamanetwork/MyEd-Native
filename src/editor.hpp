@@ -1,0 +1,673 @@
+#pragma once
+
+#include "syntax.hpp"
+#include <QPlainTextEdit>
+#include <QStandardItemModel>
+#include <QCompleter>
+#include <QAbstractItemView>
+#include <QTimer>
+#include <QLabel>
+#include <QFontDatabase>
+#include <QSettings>
+#include <QToolTip>
+#include <QScreen>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QWheelEvent>
+#include <QTextBlock>
+#include <QScrollBar>
+#include <QPainter>
+#include <QStyle>
+#include <QSet>
+#include <functional>
+
+inline QString lspText(const QJsonValue &value) {
+    if (value.isString()) return value.toString();
+    if (value.isObject()) return value.toObject().value("value").toString();
+    QStringList parts;
+    for (const auto &part : value.toArray()) {
+        const auto text = lspText(part);
+        if (!text.isEmpty()) parts.append(text);
+    }
+    return parts.join("\n\n");
+}
+
+inline QIcon codeIcon(QWidget *widget, int kind, bool completion) {
+    const bool callable = completion ? kind == 2 || kind == 3 || kind == 4
+                                     : kind == 6 || kind == 9 || kind == 12;
+    const bool type = completion ? kind == 7 || kind == 8 || kind == 13 || kind == 22
+                                 : kind == 5 || kind == 10 || kind == 11 || kind == 23;
+    return widget->style()->standardIcon(callable ? QStyle::SP_CommandLink
+        : type ? QStyle::SP_DirIcon : QStyle::SP_FileIcon);
+}
+
+class Editor : public QPlainTextEdit {
+public:
+    Editor(const QString &text, QWidget *parent) : QPlainTextEdit(text, parent) {
+        auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setPointSize(14);
+        setFont(font);
+        setLineWrapMode(QPlainTextEdit::NoWrap);
+        applyIndentSettings();
+        gutter.setObjectName("lineNumberGutter");
+        connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutter(); });
+        connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &, int) { gutter.update(); if (!minimap.isHidden()) minimap.update(); });
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { markLine(); });
+        completion.setWidget(this);
+        completion.setCaseSensitivity(Qt::CaseInsensitive);
+        completion.setModel(&suggestions);
+        completion.setCompletionRole(Qt::UserRole + 1);
+        completion.setMaxVisibleItems(12);
+        completion.popup()->setFont(font);
+        completion.popup()->installEventFilter(this);
+        completionDocs.setAutoFillBackground(true);
+        completionDocs.setTextFormat(Qt::PlainText);
+        completionDocs.setWordWrap(true);
+        completionDocs.setAlignment(Qt::AlignTop | Qt::AlignLeading);
+        completionDocs.setMargin(12);
+        completionDocs.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+        completionDocs.setAttribute(Qt::WA_ShowWithoutActivating);
+        completionDocs.setAttribute(Qt::WA_TransparentForMouseEvents);
+        connect(completion.popup()->selectionModel(), &QItemSelectionModel::currentChanged,
+                this, [this](const QModelIndex &item) { showCompletionDocs(item); });
+        signatureTip.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+        signatureTip.setAttribute(Qt::WA_ShowWithoutActivating);
+        signatureTip.setAttribute(Qt::WA_TransparentForMouseEvents);
+        signatureTip.setTextFormat(Qt::RichText);
+        signatureTip.setWordWrap(true);
+        signatureTip.setAutoFillBackground(true);
+        signatureTip.setMargin(10);
+        viewport()->setMouseTracking(true);
+        hoverTimer.setSingleShot(true);
+        hoverTimer.setInterval(420);
+        connect(&hoverTimer, &QTimer::timeout, this, [this] {
+            if (hoverToken >= 0 && inspectSymbol && QSettings().value("editor/symbolHover", true).toBool())
+                inspectSymbol(this, hoverToken, false, false);
+        });
+        connect(&completion, QOverload<const QString &>::of(&QCompleter::activated), this,
+                [this](const QString &word) {
+                    auto cursor = textCursor();
+                    const auto prefix = completionPrefix();
+                    cursor.setPosition(cursor.position() - prefix.size(), QTextCursor::KeepAnchor);
+                    cursor.insertText(word);
+                    setTextCursor(cursor);
+                });
+        completionTimer.setSingleShot(true);
+        completionTimer.setInterval(20);
+        connect(&completionTimer, &QTimer::timeout, this, [this] {
+            if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
+        });
+        highlighter = new Syntax(document());
+        updateGutter();
+        markLine();
+    }
+
+    ~Editor() override { completion.popup()->removeEventFilter(this); }
+
+    void setLanguage(const QString &kind) {
+        editorLanguage = kind;
+        highlighter->setLanguage(kind);
+        suggestions.clear();
+    }
+
+    void adjustZoom(int amount) {
+        const int next = qBound(-6, zoom + amount, 24);
+        if (next != zoom) zoomIn(next - zoom);
+        zoom = next;
+        applyIndentSettings();
+        updateGutter();
+    }
+
+    void setDirection(Qt::LayoutDirection direction) {
+        auto option = document()->defaultTextOption();
+        option.setTextDirection(direction);
+        document()->setDefaultTextOption(option);
+        viewport()->update();
+    }
+
+    void applyFont(QFont font) {
+        font.setPointSize(qMax(6, font.pointSize() + zoom));
+        setFont(font);
+        applyIndentSettings();
+        updateGutter();
+    }
+
+    void applyIndentSettings() {
+        QSettings settings;
+        indentWidth = qBound(1, settings.value("editor/indentWidth", 4).toInt(), 8);
+        useSpaces = settings.value("editor/indentSpaces", true).toBool();
+        autoIndent = settings.value("editor/autoIndent", true).toBool();
+        blankDedent = settings.value("editor/pythonBlankDedent", true).toBool();
+        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * indentWidth);
+    }
+
+    void convertIndentation(bool spaces) {
+        auto cursor = textCursor();
+        const bool selected = cursor.hasSelection();
+        editIndentLines(cursor, !selected, [this, spaces](const QString &old) {
+            const int width = indentationColumns(old);
+            return spaces ? QString(width, ' ')
+                          : QString(width / indentWidth, '\t') + QString(width % indentWidth, ' ');
+        });
+    }
+
+    QString completionPrefix() const {
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock());
+        static const QRegularExpression token(R"([\p{L}\p{N}_]+$)");
+        return token.match(left).captured();
+    }
+
+    void presentCompletions(const QStringList &server = {}) {
+        if (!hasFocus() || isReadOnly() || textCursor().hasSelection()) return;
+        const auto prefix = completionPrefix();
+        const QSettings options;
+        auto words = server;
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock() - prefix.size());
+        const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
+        if (!member && !prefix.isEmpty()) {
+            if (options.value("editor/keywordCompletion", true).toBool()) words += Syntax::keywords(editorLanguage);
+            if (options.value("editor/wordCompletion", true).toBool()) {
+                static const QRegularExpression identifier(R"([\p{L}_][\p{L}\p{N}_]*)");
+                const int start = qMax(0, cursor.position() - 4096);
+                QTextCursor nearby(document());
+                nearby.setPosition(start);
+                nearby.setPosition(qMin(document()->characterCount() - 1, cursor.position() + 2048),
+                    QTextCursor::KeepAnchor);
+                const auto text = nearby.selectedText();
+                auto matches = identifier.globalMatch(text);
+                while (matches.hasNext()) words.append(matches.next().captured());
+            }
+            if (workspaceCompletions) words += workspaceCompletions(editorLanguage);
+        }
+        QStringList matched;
+        QSet<QString> seen;
+        for (const auto &word : words) {
+            if (word == prefix || !word.startsWith(prefix, Qt::CaseInsensitive) || seen.contains(word)) continue;
+            seen.insert(word);
+            matched.append(word);
+            if (matched.size() == 100) break;
+        }
+        words = matched;
+        suggestions.clear();
+        for (const auto &word : words) {
+            const auto item = completionItems.value(word);
+            const auto label = item.value("label").toString().trimmed();
+            const auto detail = item.value("detail").toString().trimmed();
+            auto *row = new QStandardItem(label.isEmpty() ? word : label);
+            if (!detail.isEmpty() && !row->text().contains(detail) && !detail.contains('\n'))
+                row->setText(row->text() + "  ·  " + detail);
+            row->setIcon(codeIcon(this, item.value("kind").toInt(), true));
+            row->setData(word, Qt::UserRole + 1);
+            row->setData((detail + "\n\n" + lspText(item.value("documentation"))).trimmed(), Qt::UserRole + 2);
+            suggestions.appendRow(row);
+        }
+        completion.setCompletionPrefix(prefix);
+        if (!completion.completionCount()) { completion.popup()->hide(); return; }
+        auto rect = cursorRect();
+        const auto *availableScreen = screen();
+        rect.setWidth(qMin(620, availableScreen ? availableScreen->availableGeometry().width() * 55 / 100 : 620));
+        completion.popup()->setFont(font());
+        completion.complete(rect);
+        if (options.value("editor/selectFirstCompletion", true).toBool()) {
+            const auto first = completion.completionModel()->index(0, 0);
+            completion.popup()->setCurrentIndex(first);
+            showCompletionDocs(first);
+        }
+    }
+
+    void hideSignature() { signatureTip.hide(); }
+    void showSignature(const QString &html) {
+        const auto point = viewport()->mapToGlobal(cursorRect().topLeft());
+        const auto *display = QGuiApplication::screenAt(point);
+        if (!display) return;
+        const auto bounds = display->availableGeometry();
+        const int width = qMin(550, bounds.width());
+        signatureTip.setText(html);
+        signatureTip.resize(width, qBound(46, signatureTip.heightForWidth(width), 245));
+        int y = point.y() - signatureTip.height() - 6;
+        if (y < bounds.top()) y = point.y() + cursorRect().height() + 6;
+        signatureTip.move(qBound(bounds.left(), point.x(), bounds.right() - width + 1), y);
+        signatureTip.show();
+    }
+    quint64 completionGeneration = 0;
+    QHash<QString, QJsonObject> completionItems;
+    std::function<void(Editor *, int, bool, bool)> inspectSymbol;
+    void displayHover(int position, const QString &text) {
+        if (hoverToken != position || text.isEmpty() || !viewport()->underMouse() ||
+            completion.popup()->isVisible()) return;
+        QToolTip::showText(viewport()->mapToGlobal(hoverPoint), text.left(2500).toHtmlEscaped()
+            .replace('\n', "<br>"), viewport());
+    }
+
+    std::function<void(Editor *)> semanticCompletion;
+    std::function<QStringList(const QString &)> workspaceCompletions;
+
+    void setMinimapVisible(bool visible) {
+        minimap.setVisible(visible);
+        updateGutter();
+    }
+    void refreshSyntax() { highlighter->rehighlight(); markLine(); }
+
+    int zoom = 0;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QPlainTextEdit::resizeEvent(event);
+        updateGutter();
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        if (event->modifiers().testFlag(Qt::ControlModifier) && event->angleDelta().y()) {
+            adjustZoom(event->angleDelta().y() > 0 ? 1 : -1);
+            event->accept();
+        } else QPlainTextEdit::wheelEvent(event);
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == completion.popup() && event->type() == QEvent::Hide) completionDocs.hide();
+        return QPlainTextEdit::eventFilter(object, event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        updateHover(event->position().toPoint(), event->modifiers());
+        QPlainTextEdit::mouseMoveEvent(event);
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        updateHover(event->position().toPoint(), event->modifiers());
+        if (inspectSymbol && hoverToken >= 0 && event->button() == Qt::LeftButton &&
+            event->modifiers().testFlag(Qt::ControlModifier)) {
+            hoverTimer.stop();
+            QToolTip::hideText();
+            inspectSymbol(this, hoverToken, true, event->modifiers().testFlag(Qt::ShiftModifier));
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::mousePressEvent(event);
+    }
+    void leaveEvent(QEvent *event) override {
+        hoverToken = -1;
+        hoverTimer.stop();
+        QToolTip::hideText();
+        viewport()->setCursor(Qt::IBeamCursor);
+        QPlainTextEdit::leaveEvent(event);
+    }
+
+    void focusOutEvent(QFocusEvent *event) override {
+        if (!completion.popup()->isVisible()) hideSignature();
+        QPlainTextEdit::focusOutEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down) {
+            ++completionGeneration;
+            completionTimer.stop();
+        }
+        if (event->key() == Qt::Key_Escape) hideSignature();
+        if (completion.popup()->isVisible()) {
+            switch (event->key()) {
+            case Qt::Key_Enter: case Qt::Key_Return: case Qt::Key_Tab:
+            case Qt::Key_Backtab: case Qt::Key_Escape:
+                event->ignore();
+                return;
+            default: break;
+            }
+        }
+        if (event->key() == Qt::Key_Space && event->modifiers() == Qt::ControlModifier) {
+            presentCompletions();
+            if (semanticCompletion) semanticCompletion(this);
+            return;
+        }
+        const auto modifiers = event->modifiers();
+        if (!isReadOnly() && (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier
+            && event->text().size() == 1 && typeDelimiter(event->text().at(0))) {
+            completion.popup()->hide();
+            return;
+        }
+        if (!isReadOnly() && autoIndent && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+            && (modifiers == Qt::NoModifier || modifiers == Qt::KeypadModifier)) {
+            insertAutoIndent();
+            return;
+        }
+        const bool unindent = event->key() == Qt::Key_Backtab
+                           || (event->key() == Qt::Key_Tab && modifiers == Qt::ShiftModifier);
+        if (!isReadOnly() && (unindent || (event->key() == Qt::Key_Tab && modifiers == Qt::NoModifier))) {
+            auto cursor = textCursor();
+            if (unindent || cursor.hasSelection()) {
+                editIndentLines(cursor, false, [this, unindent](const QString &old) {
+                    if (unindent) return removeIndentLevel(old);
+                    return old + (useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t"));
+                });
+            } else if (useSpaces) {
+                const int column = indentationColumns(cursor.block().text().left(cursor.positionInBlock()));
+                cursor.insertText(QString(indentWidth - column % indentWidth, ' '));
+                setTextCursor(cursor);
+            } else QPlainTextEdit::keyPressEvent(event);
+            return;
+        }
+        if (!isReadOnly() && autoIndent && event->key() == Qt::Key_Backspace && modifiers == Qt::NoModifier) {
+            auto cursor = textCursor();
+            const auto prefix = cursor.block().text().left(cursor.positionInBlock());
+            if (!cursor.hasSelection() && !prefix.isEmpty() && leadingIndent(prefix) == prefix) {
+                cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+                cursor.insertText(removeIndentLevel(prefix));
+                setTextCursor(cursor);
+                return;
+            }
+        }
+        QPlainTextEdit::keyPressEvent(event);
+        const auto typed = event->text();
+        completionItems.clear();
+        if (typed.isEmpty() || modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::AltModifier)) return;
+        completionTimer.stop();
+        const auto last = typed.back();
+        const auto cursor = textCursor();
+        const auto left = cursor.block().text().left(cursor.positionInBlock() - completionPrefix().size());
+        const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
+        const auto settings = QSettings();
+        if (settings.value("editor/automaticCompletion", true).toBool() &&
+            (member || ((last.isLetterOrNumber() || last == '_') &&
+             completionPrefix().size() >= qBound(1, settings.value("editor/completionChars", 2).toInt(), 3)))) {
+            presentCompletions();
+            completionTimer.start();
+        } else completion.popup()->hide();
+    }
+
+private:
+    QTimer completionTimer;
+    int indentWidth = 4;
+    bool useSpaces = true, autoIndent = true, blankDedent = true;
+    QString editorLanguage;
+
+    static QString leadingIndent(const QString &line) {
+        qsizetype count = 0;
+        while (count < line.size() && (line[count] == ' ' || line[count] == '\t')) ++count;
+        return line.left(count);
+    }
+
+    int indentationColumns(const QString &text) const {
+        int result = 0;
+        for (const auto ch : text)
+            result += ch == '\t' ? indentWidth - result % indentWidth : 1;
+        return result;
+    }
+
+    QString removeIndentLevel(const QString &indent) const {
+        const int current = indentationColumns(indent);
+        if (!current) return indent;
+        const int target = ((current - 1) / indentWidth) * indentWidth;
+        int column = 0;
+        qsizetype pos = 0;
+        for (; pos < indent.size(); ++pos) {
+            const int next = column + (indent[pos] == '\t' ? indentWidth - column % indentWidth : 1);
+            if (next > target) break;
+            column = next;
+        }
+        return indent.left(pos) + QString(target - column, ' ');
+    }
+
+    void editIndentLines(QTextCursor selection, bool all,
+                         const std::function<QString(const QString &)> &edit) {
+        const bool selected = selection.hasSelection();
+        const bool reverse = selection.anchor() > selection.position();
+        const int first = all ? 0 : selection.selectionStart();
+        const int last = all ? document()->characterCount() - 1 : selection.selectionEnd();
+        auto block = document()->findBlock(first);
+        const auto end = document()->findBlock(selected && last > first ? last - 1 : last);
+        const int lastBlock = end.blockNumber();
+        const int firstBlock = block.blockNumber();
+        QTextCursor work(document());
+        work.beginEditBlock();
+        for (; block.isValid() && block.blockNumber() <= lastBlock; block = block.next()) {
+            const auto old = leadingIndent(block.text());
+            const auto next = edit(old);
+            if (next == old) continue;
+            work.setPosition(block.position());
+            work.setPosition(block.position() + old.size(), QTextCursor::KeepAnchor);
+            work.insertText(next);
+        }
+        work.endEditBlock();
+        if (selected) {
+            const auto start = document()->findBlockByNumber(firstBlock);
+            const auto finish = document()->findBlockByNumber(lastBlock);
+            const int a = start.position(), b = finish.position() + finish.length() - 1;
+            selection.setPosition(reverse ? b : a);
+            selection.setPosition(reverse ? a : b, QTextCursor::KeepAnchor);
+        }
+        setTextCursor(selection);
+    }
+
+    bool braceLanguage() const {
+        return QStringList{"C/C++", "Java", "JavaScript", "TypeScript", "C#", "Rust", "Go", "GLSL", "Perl", "JSON"}
+            .contains(editorLanguage, Qt::CaseInsensitive);
+    }
+
+    bool typeDelimiter(QChar character) {
+        const QString opens = "([{", closes = ")]}";
+        const auto opening = opens.indexOf(character), closing = closes.indexOf(character);
+        if (opening < 0 && closing < 0) return false;
+        const QSettings settings;
+        auto cursor = textCursor();
+        const auto line = cursor.block().text();
+        const auto prefix = line.left(cursor.positionInBlock());
+        const auto suffix = line.mid(cursor.positionInBlock());
+        const bool pair = settings.value("editor/pair" + QString(character == '(' || character == ')' ? "Parens"
+            : character == '[' || character == ']' ? "Squares" : "Braces"), false).toBool();
+        if (closing >= 0) {
+            const bool skip = pair && !cursor.hasSelection() && suffix.startsWith(character);
+            if (character == '}' && braceLanguage() && autoIndent && !cursor.hasSelection() &&
+                prefix == leadingIndent(prefix) && !prefix.isEmpty() && !skip &&
+                settings.value("editor/braceIndent", true).toBool()) {
+                cursor.beginEditBlock();
+                cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+                cursor.insertText(removeIndentLevel(prefix) + character);
+                cursor.endEditBlock();
+            } else if (skip) cursor.movePosition(QTextCursor::Right);
+            else return false;
+        } else {
+            QString placement;
+            if (character == '{' && braceLanguage() && !cursor.hasSelection() && suffix.trimmed().isEmpty()) {
+                const auto style = settings.value("editor/braceStyle", "asTyped").toString();
+                const auto header = prefix.trimmed();
+                if (style == "allman" && (header.endsWith(')') || header == "else" || header == "try" || header == "do"))
+                    placement = "\n" + leadingIndent(prefix);
+            }
+            if (!pair && placement.isEmpty()) return false;
+            const auto selected = cursor.selectedText();
+            cursor.beginEditBlock();
+            cursor.insertText(placement + character + selected);
+            if (pair) {
+                const int inner = cursor.position();
+                cursor.insertText(QString(closes.at(opening)));
+                cursor.setPosition(inner);
+            }
+            cursor.endEditBlock();
+        }
+        setTextCursor(cursor);
+        return true;
+    }
+
+    void insertAutoIndent() {
+        auto cursor = textCursor();
+        cursor.beginEditBlock();
+        if (cursor.hasSelection()) cursor.removeSelectedText();
+        const auto line = cursor.block().text();
+        const auto prefix = line.left(cursor.positionInBlock());
+        const auto indentation = leadingIndent(prefix);
+        auto next = indentation;
+        const bool python = editorLanguage == "Python";
+        if (python && blankDedent && !indentation.isEmpty() && line == indentation) {
+            // The previous line is already blank; a second Enter leaves one scope.
+            cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            next = removeIndentLevel(indentation);
+        } else if (python && prefix != indentation) {
+            static const QRegularExpression suite(QStringLiteral(
+                R"(^\s*(?:async\s+)?(?:if|elif|else|for|while|try|except\*?|finally|with|def|class|match|case)\b)"));
+            // Mask quoted text and comments before checking the last significant character.
+            static const QRegularExpression fragments(QStringLiteral(R"PY("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$)PY"));
+            auto statement = prefix;
+            statement.remove(fragments);
+            const auto trimmed = statement.trimmed();
+            // A suite header ends in a colon outside a same-line bracket continuation.
+            int nesting = 0;
+            for (const auto ch : trimmed) {
+                if (ch == '(' || ch == '[' || ch == '{') ++nesting;
+                if (ch == ')' || ch == ']' || ch == '}') --nesting;
+            }
+            if (trimmed.endsWith(':') && nesting <= 0 &&
+                (suite.match(trimmed).hasMatch() || trimmed.startsWith(')') || trimmed.startsWith(']')))
+                next += useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t");
+        }
+        const auto suffix = line.mid(prefix.size()).trimmed();
+        const bool braceScope = braceLanguage() && prefix.trimmed().endsWith('{') &&
+            QSettings().value("editor/braceIndent", true).toBool();
+        if (braceScope) next += useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t");
+        cursor.insertText("\n" + next);
+        if (braceScope && suffix.startsWith('}')) {
+            const int inner = cursor.position();
+            cursor.insertText("\n" + indentation);
+            cursor.setPosition(inner);
+        }
+        cursor.endEditBlock();
+        setTextCursor(cursor);
+    }
+
+    class Gutter : public QWidget {
+    public:
+        explicit Gutter(Editor *editor) : QWidget(editor), owner(editor) {}
+    protected:
+        void paintEvent(QPaintEvent *) override { owner->paintNumbers(this); }
+    private:
+        Editor *owner;
+    };
+    class Minimap : public QWidget {
+    public:
+        explicit Minimap(Editor *editor) : QWidget(editor), editor(editor) { hide(); }
+    protected:
+        void paintEvent(QPaintEvent *) override {
+            QPainter painter(this);
+            painter.fillRect(rect(), palette().alternateBase());
+            const int count = editor->blockCount();
+            const int rows = qMin(count, qMax(1, height() / 2));
+            painter.setPen(palette().color(QPalette::PlaceholderText));
+            for (int row = 0; row < rows; ++row) {
+                const auto block = editor->document()->findBlockByNumber(int(qint64(row) * count / rows));
+                const auto text = block.text().left(150);
+                const int indent = text.size() - text.trimmed().size();
+                if (text.trimmed().isEmpty()) continue;
+                const int y = row * height() / rows;
+                const int start = qMin(width() - 6, 4 + indent / 2);
+                painter.drawLine(start, y, qMin(width() - 4, start + int(text.trimmed().size()) / 2 + 1), y);
+            }
+            const auto bar = editor->verticalScrollBar();
+            const int extent = qMax(1, bar->maximum() + bar->pageStep());
+            const int top = int(qint64(height()) * bar->value() / extent);
+            auto color = palette().color(QPalette::Highlight);
+            color.setAlpha(75);
+            painter.fillRect(0, top, width(), qMax(3, int(qint64(height()) * bar->pageStep() / extent)), color);
+        }
+        void mousePressEvent(QMouseEvent *event) override { scrollTo(event); }
+        void mouseMoveEvent(QMouseEvent *event) override {
+            if (event->buttons().testFlag(Qt::LeftButton)) scrollTo(event);
+        }
+    private:
+        Editor *editor;
+        void scrollTo(QMouseEvent *event) {
+            auto *bar = editor->verticalScrollBar();
+            bar->setValue(qRound(qBound(0.0, event->position().y() / qMax(1, height()), 1.0) * bar->maximum()));
+        }
+    };
+    Gutter gutter{this};
+    Minimap minimap{this};
+    QStandardItemModel suggestions;
+    QLabel completionDocs{this};
+    QLabel signatureTip{this};
+    QTimer hoverTimer;
+    QPoint hoverPoint;
+    int hoverToken = -1;
+    void updateHover(const QPoint &point, Qt::KeyboardModifiers modifiers) {
+        hoverPoint = point;
+        auto cursor = cursorForPosition(point);
+        const auto line = cursor.block().text();
+        const auto column = cursor.positionInBlock();
+        auto isIdentifier = [](QChar c) { return c.isLetterOrNumber() || c == '_'; };
+        int start = column;
+        while (start > 0 && isIdentifier(line.at(start - 1))) --start;
+        int position = -1;
+        if ((column < line.size() && isIdentifier(line.at(column))) ||
+            (column > start && qAbs(cursorRect(cursor).x() - point.x()) <= fontMetrics().horizontalAdvance('M')))
+            position = cursor.block().position() + start;
+        viewport()->setCursor(position >= 0 && modifiers.testFlag(Qt::ControlModifier)
+            ? Qt::PointingHandCursor : Qt::IBeamCursor);
+        if (position == hoverToken) return;
+        hoverToken = position;
+        QToolTip::hideText();
+        hoverTimer.stop();
+        if (position >= 0) hoverTimer.start();
+    }
+    void showCompletionDocs(const QModelIndex &index) {
+        if (!completion.popup()->isVisible() || !index.isValid() ||
+            !QSettings().value("editor/completionDocs", true).toBool()) {
+            completionDocs.hide();
+            return;
+        }
+        const auto text = index.data(Qt::UserRole + 2).toString();
+        completionDocs.setText(text.isEmpty() ? tr("No documentation for this suggestion.") : text.left(1800));
+        const auto geometry = completion.popup()->frameGeometry();
+        const auto *display = QGuiApplication::screenAt(geometry.center());
+        if (!display) return;
+        const auto bounds = display->availableGeometry();
+        const int width = qMin(350, qMax(160, bounds.width() - geometry.width() - 16));
+        completionDocs.resize(width, qBound(64, completionDocs.heightForWidth(width), 260));
+        int x = geometry.right() + 6;
+        if (x + width > bounds.right()) x = geometry.left() - width - 6;
+        completionDocs.move(qMax(bounds.left(), x),
+            qMax(bounds.top(), qMin(geometry.top(), bounds.bottom() - completionDocs.height())));
+        completionDocs.show();
+    }
+    QCompleter completion;
+    Syntax *highlighter;
+
+    void updateGutter() {
+        const auto width = 14 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
+        const int mapWidth = minimap.isHidden() ? 0 : 86;
+        if (viewportMargins().left() != width || viewportMargins().right() != mapWidth)
+            setViewportMargins(width, 0, mapWidth, 0);
+        const auto area = contentsRect();
+        gutter.setGeometry(area.left(), area.top(), width, area.height());
+        if (mapWidth) {
+            minimap.setGeometry(viewport()->geometry().right() + 1, area.top(), mapWidth, viewport()->height());
+            minimap.update();
+        }
+        gutter.update();
+    }
+
+    void paintNumbers(QWidget *target) {
+        QPainter painter(target);
+        painter.fillRect(target->rect(), palette().alternateBase());
+        painter.setFont(font());
+        auto block = firstVisibleBlock();
+        while (block.isValid()) {
+            const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
+            if (bounds.top() > target->height()) break;
+            if (block.isVisible()) {
+                const bool active = block.blockNumber() == textCursor().blockNumber();
+                painter.setPen(palette().color(active ? QPalette::Text : QPalette::PlaceholderText));
+                painter.drawText(0, int(bounds.top()), target->width() - 6, fontMetrics().height(),
+                                 Qt::AlignRight, QString::number(block.blockNumber() + 1));
+            }
+            block = block.next();
+        }
+    }
+
+    void markLine() {
+        QTextEdit::ExtraSelection line;
+        line.format.setBackground(palette().alternateBase());
+        line.format.setProperty(QTextFormat::FullWidthSelection, true);
+        line.cursor = textCursor();
+        line.cursor.clearSelection();
+        setExtraSelections({line});
+        gutter.update();
+    }
+};

@@ -1,0 +1,315 @@
+#include "window.hpp"
+
+#include <QDirIterator>
+#include <QElapsedTimer>
+#include <functional>
+#include <memory>
+#include <QRegularExpression>
+#include <QCloseEvent>
+#include <QSignalBlocker>
+#include <QSettings>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QSaveFile>
+#include <QStatusBar>
+#include <QTemporaryDir>
+
+void Window::restoreLayout() {
+        QSettings settings;
+        restoreGeometry(settings.value("geometry").toByteArray());
+        if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
+    }
+
+void Window::restoreSession() {
+        QSettings settings;
+        const auto folder = settings.value("folder").toString();
+        if (QFileInfo(folder).isDir()) standaloneFolder = folder;
+        const auto definition = settings.value("workspace").toString();
+        if (QFileInfo(definition).isFile()) loadWorkspace(definition, false);
+        if (workspace.isEmpty()) {
+            QList<Project> restored;
+            for (const auto &path : settings.value("projects").toStringList()) {
+                const auto project = readProject(path);
+                if (!project.root.isEmpty()) restored.append(project);
+            }
+            if (!restored.isEmpty()) setProjects(restored, 0);
+        }
+        updateContext();
+        for (const auto &file : settings.value("files").toStringList()) {
+            if (QFileInfo(file).isFile()) openFile(file, false);
+        }
+        const int index = settings.value("activeTab", 0).toInt();
+        if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
+    }
+
+void Window::closeFolder() {
+        standaloneFolder.clear();
+        updateContext();
+    }
+
+void Window::closeWorkspace() {
+        if (workspace.isEmpty()) return;
+        workspace.clear();
+        setProjects({});
+    }
+
+void Window::closeProject() {
+        const auto row = projectsView.currentRow();
+        if (row < 0) return;
+        auto next = projects;
+        next.removeAt(row);
+        setProjects(next, qMin(row, int(next.size()) - 1));
+    }
+
+bool Window::verifyContexts() {
+        QTemporaryDir fixture;
+        const QDir dir(fixture.path());
+        if (!fixture.isValid() || !dir.mkdir("project") || !dir.mkdir("folder")) return false;
+        QFile project(dir.filePath("test.edx"));
+        if (!project.open(QIODevice::WriteOnly)) return false;
+        project.write(R"({"schemaVersion":1,"name":"Test","root":"project"})");
+        project.close();
+        QFile work(dir.filePath("test.edw"));
+        if (!work.open(QIODevice::WriteOnly)) return false;
+        work.write(R"({"schemaVersion":1,"projects":["test.edx"]})");
+        work.close();
+        if (!loadWorkspace(work.fileName())) return false;
+        standaloneFolder = dir.filePath("folder");
+        updateContext();
+        if (console.directory != dir.filePath("folder")) return false;
+        closeFolder();
+        if (!activeRoot.endsWith("/project") || !closeWorkspaceAction->isEnabled()) return false;
+        closeProject();
+        if (!activeRoot.isEmpty() || closeProjectAction->isEnabled()) return false;
+        closeWorkspace();
+        return workspace.isEmpty() && !closeWorkspaceAction->isEnabled() && tabs.count() == 1;
+    }
+
+bool Window::loadWorkspace(const QString &path, bool report) {
+        const auto data = loadObject(path);
+        if (data.value("schemaVersion").toInt() != 1 || !data.value("projects").isArray()) {
+            if (report) problem(tr("Invalid workspace: %1").arg(path));
+            return false;
+        }
+        const QDir anchor(QFileInfo(path).absolutePath());
+        QList<Project> next;
+        for (const auto &entry : data.value("projects").toArray()) {
+            const auto project = readProject(anchor.absoluteFilePath(entry.toString()));
+            if (project.root.isEmpty()) {
+                if (report) problem(tr("Invalid project in workspace: %1").arg(entry.toString()));
+                return false;
+            }
+            next.append(project);
+        }
+        workspace = path;
+        setProjects(next, 0);
+        return true;
+    }
+
+void Window::closeEvent(QCloseEvent *event) {
+        for (int i = 0; i < tabs.count(); ++i)
+            if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
+        QSettings settings;
+        settings.setValue("geometry", saveGeometry());
+        settings.setValue("dockStateDevelopment", saveState(1));
+        settings.setValue("folder", standaloneFolder);
+        settings.setValue("workspace", workspace);
+        QStringList savedPaths;
+        QStringList projectPaths;
+        for (const auto &project : projects) projectPaths.append(project.file);
+        int selected = 0;
+        for (int i = 0; i < tabs.count(); ++i) {
+            const auto *doc = static_cast<Document *>(tabs.widget(i));
+            if (doc->path.isEmpty()) continue;
+            if (i == tabs.currentIndex()) selected = savedPaths.size();
+            savedPaths.append(doc->path);
+        }
+        settings.setValue("files", savedPaths);
+        settings.setValue("projects", projectPaths);
+        settings.setValue("activeTab", selected);
+        console.stop();
+        outline.stop();
+        terminal.closeAll();
+        event->accept();
+    }
+
+void Window::indexWorkspace() {
+        const auto *doc = current();
+        const auto root = !activeRoot.isEmpty() ? activeRoot
+            : doc && !doc->path.isEmpty() ? QFileInfo(doc->path).absolutePath() : QString();
+        if (root == indexRoot) return;
+        indexRoot = root;
+        indexTimer.stop();
+        projectSymbols.clear();
+        indexFiles.reset();
+        indexedFiles = 0;
+        // Avoid implicitly scanning an entire volume or home directory.
+        if (root.isEmpty() || QDir(root).isRoot() || QDir(root) == QDir::home()) return;
+        indexFiles = std::make_unique<QDirIterator>(root,
+            QStringList{"*.py", "*.pyi", "*.c", "*.cc", "*.cpp", "*.cxx", "*.h", "*.hpp", "*.hh", "*.hxx"},
+            QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        indexTimer.start(0);
+    }
+
+void Window::scanWorkspace() {
+        if (!indexFiles) return;
+        QElapsedTimer time;
+        time.start();
+        while (time.elapsed() < 10 && indexedFiles < 2200 && indexFiles->hasNext()) {
+            const auto path = indexFiles->next();
+            ++indexedFiles;
+            const auto relative = QDir(indexRoot).relativeFilePath(path).split('/');
+            if (relative.contains("build") || relative.contains(".venv") || relative.contains("venv") ||
+                relative.contains("node_modules") || relative.contains("vendor")) continue;
+            QFile file(path);
+            if (file.size() > 256 * 1024 || !file.open(QIODevice::ReadOnly)) continue;
+            const auto text = QString::fromUtf8(file.readAll());
+            const bool python = path.endsWith(".py", Qt::CaseInsensitive) || path.endsWith(".pyi", Qt::CaseInsensitive);
+            static const QRegularExpression py(R"(^[ 	]*(?:(?:async )?def|class)\s+([A-Za-z_]\w*))",
+                QRegularExpression::MultilineOption);
+            static const QRegularExpression cpp(R"(\b(?:class|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?=[:{;]))");
+            auto names = (python ? py : cpp).globalMatch(text);
+            auto &symbolsForLanguage = projectSymbols[python ? "Python" : "C/C++"];
+            while (names.hasNext() && symbolsForLanguage.size() < 6000)
+                symbolsForLanguage.insert(names.next().captured(1));
+            if (python && symbolsForLanguage.size() < 6000) symbolsForLanguage.insert(QFileInfo(path).baseName());
+        }
+        if (indexedFiles >= 2200 || !indexFiles->hasNext()) { indexTimer.stop(); indexFiles.reset(); }
+    }
+
+bool Window::writeDefinition(const QString &path, const QJsonObject &definition) {
+        QSaveFile out(path);
+        const auto data = QJsonDocument(definition).toJson();
+        if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit())
+            return true;
+        problem(out.errorString());
+        return false;
+    }
+
+void Window::createProject() {
+        const auto root = QFileDialog::getExistingDirectory(this, tr("Project root"), activeRoot);
+        if (root.isEmpty()) return;
+        const auto output = QFileDialog::getSaveFileName(this, tr("Create project"), QDir(root).filePath("project.edx"),
+                                                        tr("MyEd Project (*.edx)"));
+        if (output.isEmpty()) return;
+        const QDir anchor(QFileInfo(output).absolutePath());
+        if (!writeDefinition(output, {{"schemaVersion", 1}, {"name", QFileInfo(root).fileName()},
+                {"root", anchor.relativeFilePath(root)}, {"languages", QJsonObject{}},
+                {"requirements", QJsonObject{}}, {"tasks", QJsonObject{}}})) return;
+        auto next = projects;
+        next.append(readProject(output));
+        setProjects(next, next.size() - 1);
+    }
+
+void Window::saveProject() {
+        const int row = projectsView.currentRow();
+        if (row < 0 || row >= projects.size()) return;
+        auto project = projects.at(row);
+        bool accepted;
+        auto name = QInputDialog::getText(this, tr("Save project"), tr("Project name"),
+                                        QLineEdit::Normal, project.name, &accepted).trimmed();
+        if (!accepted || name.isEmpty()) return;
+        auto data = loadObject(project.file);
+        if (data.isEmpty()) { problem(tr("Project definition is missing or invalid.")); return; }
+        data.insert("name", name);
+        if (writeDefinition(project.file, data)) {
+            project.name = name;
+            projects[row] = project;
+            projectsView.item(row)->setText(name);
+        }
+    }
+
+void Window::saveWorkspace(bool create) {
+        auto path = workspace;
+        if (create || path.isEmpty())
+            path = QFileDialog::getSaveFileName(this, tr("Save workspace"), QDir(activeRoot).filePath("workspace.edw"),
+                                              tr("MyEd Workspace (*.edw)"));
+        if (path.isEmpty()) return;
+        auto data = loadObject(path);
+        QJsonArray paths;
+        const QDir anchor(QFileInfo(path).absolutePath());
+        for (const auto &project : projects) paths.append(anchor.relativeFilePath(project.file));
+        data.insert("schemaVersion", 1);
+        data.insert("projects", paths);
+        if (!data.contains("name")) data.insert("name", QFileInfo(path).completeBaseName());
+        if (writeDefinition(path, data)) {
+            workspace = path;
+            updateContext();
+        }
+    }
+
+void Window::saveLayout() {
+        bool accepted;
+        const auto name = QInputDialog::getText(this, tr("Save layout"), tr("Layout name"),
+                                              QLineEdit::Normal, {}, &accepted).trimmed();
+        if (!accepted || name.isEmpty()) return;
+        QSettings settings;
+        auto layouts = settings.value("workspace/layouts").toMap();
+        if (layouts.contains(name) && QMessageBox::question(this, tr("Replace layout"),
+                tr("Replace the saved layout %1?").arg(name)) != QMessageBox::Yes) return;
+        layouts.insert(name, saveState(1));
+        settings.setValue("workspace/layouts", layouts);
+    }
+
+void Window::openLayout() {
+        const auto layouts = QSettings().value("workspace/layouts").toMap();
+        auto names = layouts.keys();
+        const auto preset = tr("Development (default)");
+        names.prepend(preset);
+        bool accepted;
+        const auto name = QInputDialog::getItem(this, tr("Open layout"), tr("Layout"),
+                                              names, 0, false, &accepted);
+        if (accepted) restoreState(name == preset ? defaultLayout : layouts.value(name).toByteArray(), 1);
+    }
+
+QJsonObject Window::loadObject(const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 2 * 1024 * 1024) return {};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    }
+
+Project Window::readProject(const QString &path) {
+        const auto data = loadObject(path);
+        const auto name = data.value("name").toString();
+        if (data.value("schemaVersion").toInt() != 1 || name.isEmpty()) return {};
+        const QFileInfo definition(path);
+        const QFileInfo root(definition.dir().absoluteFilePath(data.value("root").toString(".")));
+        if (!root.isDir()) return {};
+        return {definition.canonicalFilePath(), name, root.canonicalFilePath()};
+    }
+
+void Window::setProjects(const QList<Project> &next, int row) {
+        const QSignalBlocker blocked(&projectsView);
+        projects = next;
+        projectsView.clear();
+        for (const auto &project : projects) projectsView.addItem(project.name);
+        if (row >= 0 && row < projects.size()) projectsView.setCurrentRow(row);
+        updateContext();
+    }
+
+void Window::updateContext() {
+        const int row = projectsView.currentRow();
+        if (closeFolderAction) closeFolderAction->setEnabled(!standaloneFolder.isEmpty());
+        if (closeWorkspaceAction) closeWorkspaceAction->setEnabled(!workspace.isEmpty());
+        if (closeProjectAction) closeProjectAction->setEnabled(row >= 0);
+        activeRoot = !standaloneFolder.isEmpty() ? standaloneFolder : row >= 0 ? projects[row].root : QString{};
+        if (activeRoot.isEmpty()) {
+            tree.setRootIndex({});
+            tree.setEnabled(false);
+        } else {
+            tree.setEnabled(true);
+            tree.setRootIndex(model.setRootPath(activeRoot));
+
+        }
+        syncConsole();
+        statusBar()->showMessage(activeRoot);
+        indexWorkspace();
+    }

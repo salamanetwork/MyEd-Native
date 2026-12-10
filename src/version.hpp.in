@@ -1,0 +1,2 @@
+#pragma once
+#define MYED_VERSION "@PROJECT_VERSION@"

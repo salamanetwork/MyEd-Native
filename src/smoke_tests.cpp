@@ -1,0 +1,63 @@
+#include "window.hpp"
+
+int runSmokeTests(QApplication &app, Window &window) {
+    if (!window.verifyContexts()) return 5;
+    SyntaxDefinition definition;
+    const QJsonObject syntax{{"schemaVersion", 1}, {"id", "myed-test"}, {"name", "MyEd Test"},
+        {"extensions", QJsonArray{"myed-test"}}, {"keywords", QJsonArray{"sample"}}};
+    if (!parseSyntaxDefinition(syntax, definition)) return 25;
+    syntaxDefinitions().insert(definition.name, definition);
+    Document custom("sample.myed-test", "sample");
+    if (custom.language != definition.name || !Syntax::keywords(custom.language).contains("sample")) return 26;
+    syntaxDefinitions().remove(definition.name);
+    Document json("settings.json", "{\"enabled\":true}");
+    json.refresh();
+    if (!json.canPreview() || !json.preview->toPlainText().contains("\"enabled\": true")) return 6;
+    Document cpp("sample.cpp", "int main() { return 0; }");
+    if (cpp.canPreview() || cpp.language != "C/C++") return 7;
+    cpp.source->adjustZoom(1);
+    if (cpp.source->zoom != 1) return 8;
+    cpp.source->setDirection(Qt::RightToLeft);
+    if (cpp.source->document()->defaultTextOption().textDirection() != Qt::RightToLeft) return 9;
+    Document braces("sample.cpp", "int add(int a, int b) {");
+    braces.source->moveCursor(QTextCursor::End);
+    QKeyEvent newline(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(braces.source, &newline);
+    if (braces.source->toPlainText() != "int add(int a, int b) {\n    ") return 27;
+    QKeyEvent closeBrace(QEvent::KeyPress, Qt::Key_BraceRight, Qt::NoModifier, "}");
+    QApplication::sendEvent(braces.source, &closeBrace);
+    if (braces.source->toPlainText() != "int add(int a, int b) {\n}") return 28;
+    Document python("sample.py", "def greet():");
+    python.source->moveCursor(QTextCursor::End);
+    const auto enter = [&] {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(python.source, &key);
+    };
+    enter();
+    if (python.source->textCursor().block().text() != "    ") return 10;
+    python.source->insertPlainText("pass");
+    enter();
+    if (python.source->textCursor().block().text() != "    ") return 11;
+    enter();
+    if (!python.source->textCursor().block().text().isEmpty()) return 12;
+    python.source->setPlainText("def greet():\n\tpass");
+    python.source->convertIndentation(true);
+    if (python.source->toPlainText() != "def greet():\n    pass") return 13;
+    python.source->undo();
+    if (python.source->toPlainText() != "def greet():\n\tpass") return 14;
+    CommandConsole console;
+    if (console.process.state() != QProcess::NotRunning || !console.output.toPlainText().isEmpty())
+        return 1;
+#ifdef Q_OS_WIN
+    if (!TerminalSession::verifyRedraw()) return 29;
+    const auto command = QStringLiteral("Write-Output ('MYED_' + 'COMMAND_OK')");
+#else
+    const auto command = QStringLiteral("printf 'MYED_%s' COMMAND_OK");
+#endif
+    if (!console.run(command)) return 2;
+    QObject::connect(&console.process, &QProcess::finished, &app, [&](int code) {
+        app.exit(code == 0 && console.output.toPlainText().count(QStringLiteral("MYED_COMMAND_OK")) == 1 ? 0 : 3);
+    });
+    QTimer::singleShot(8000, &app, [&] { console.stop(); app.exit(4); });
+    return app.exec();
+}
