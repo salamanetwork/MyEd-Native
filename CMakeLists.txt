@@ -1,10 +1,23 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.1.0 LANGUAGES CXX)
+project(MyEdNative VERSION 0.2.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 qt_standard_project_setup()
-qt_add_executable(MyEd WIN32 MACOSX_BUNDLE src/main.cpp)
+configure_file(src/version.hpp.in generated/version.hpp @ONLY)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"${PROJECT_VERSION}\"\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
+qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
+  src/main.cpp
+  src/smoke_tests.cpp
+  src/window_ui.cpp
+  src/window_appearance.cpp
+  src/window_documents.cpp
+  src/window_language.cpp
+  src/window_search.cpp
+  src/window_workspace.cpp
+)
+target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(MyEd PRIVATE Qt6::Widgets)
 if(WIN32)
   target_compile_definitions(MyEd PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
