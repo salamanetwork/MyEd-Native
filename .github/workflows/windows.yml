@@ -32,5 +32,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MyEd-Native-Windows-x64-Setup
-          path: dist/MyEd-Native-Windows-x64-Setup.exe
+          path: dist/MyEd-Native-*-Windows-x64-Setup.exe
           if-no-files-found: error
