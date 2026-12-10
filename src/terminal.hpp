@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QSettings>
 #include <QFileInfo>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -307,6 +308,16 @@ public:
             delete page;
         }
     }
+    static QFont configuredFont() {
+        return QSettings().value("terminal/font", QFontDatabase::systemFont(QFontDatabase::FixedFont)).value<QFont>();
+    }
+
+    void applyAppearance() {
+#ifdef Q_OS_WIN
+        for (auto *session : tabs.findChildren<QPlainTextEdit *>()) styleSession(session);
+#endif
+    }
+
     QString directory;
 
 private:
@@ -323,6 +334,17 @@ private:
         }
         if (!pane->count()) { tabs.removeTab(tabs.indexOf(pane)); delete pane; }
     }
+    static void styleSession(QPlainTextEdit *session) {
+        QSettings settings;
+        auto colors = qApp->palette();
+        const auto text = settings.value("terminal/text").value<QColor>();
+        const auto background = settings.value("terminal/background").value<QColor>();
+        if (text.isValid()) colors.setColor(QPalette::Text, text);
+        if (background.isValid()) colors.setColor(QPalette::Base, background);
+        session->setPalette(colors);
+        session->setFont(configuredFont());
+    }
+
     void open(bool split) {
 #ifdef Q_OS_WIN
         const auto name = profile.currentText();
@@ -330,7 +352,8 @@ private:
         if (name == "PowerShell") {
             program = QStandardPaths::findExecutable("pwsh.exe");
             if (program.isEmpty()) program = QStandardPaths::findExecutable("powershell.exe");
-            arguments = "-NoLogo";
+            arguments = QSettings().value("terminal/loadPowerShellProfile", false).toBool()
+                ? "-NoLogo" : "-NoLogo -NoProfile";
         } else if (name == "Command Prompt") {
             program = QStandardPaths::findExecutable("cmd.exe");
             arguments = "/D";
@@ -353,6 +376,7 @@ private:
             tabs.setCurrentIndex(tabs.addTab(pane, name));
         }
         auto *session = new TerminalSession(program, arguments, QFileInfo(directory).isDir() ? directory : QString(), pane);
+        styleSession(session);
         pane->addWidget(session);
         session->setFocus();
 #else

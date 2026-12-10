@@ -228,7 +228,7 @@ public:
         font.setPointSize(14);
         setFont(font);
         setLineWrapMode(QPlainTextEdit::NoWrap);
-        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
+        applyIndentSettings();
         gutter.setObjectName("lineNumberGutter");
         connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutter(); });
         connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &, int) { gutter.update(); });
@@ -249,6 +249,7 @@ public:
     }
 
     void setLanguage(const QString &kind) {
+        editorLanguage = kind;
         highlighter->setLanguage(kind);
         suggestions.setStringList(Syntax::keywords(kind));
     }
@@ -257,6 +258,7 @@ public:
         const int next = qBound(-6, zoom + amount, 24);
         if (next != zoom) zoomIn(next - zoom);
         zoom = next;
+        applyIndentSettings();
         updateGutter();
     }
 
@@ -270,8 +272,27 @@ public:
     void applyFont(QFont font) {
         font.setPointSize(qMax(6, font.pointSize() + zoom));
         setFont(font);
-        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
+        applyIndentSettings();
         updateGutter();
+    }
+
+    void applyIndentSettings() {
+        QSettings settings;
+        indentWidth = qBound(1, settings.value("editor/indentWidth", 4).toInt(), 8);
+        useSpaces = settings.value("editor/indentSpaces", true).toBool();
+        autoIndent = settings.value("editor/autoIndent", true).toBool();
+        blankDedent = settings.value("editor/pythonBlankDedent", true).toBool();
+        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * indentWidth);
+    }
+
+    void convertIndentation(bool spaces) {
+        auto cursor = textCursor();
+        const bool selected = cursor.hasSelection();
+        editIndentLines(cursor, !selected, [this, spaces](const QString &old) {
+            const int width = indentationColumns(old);
+            return spaces ? QString(width, ' ')
+                          : QString(width / indentWidth, '\t') + QString(width % indentWidth, ' ');
+        });
     }
 
     void refreshSyntax() { highlighter->rehighlight(); markLine(); }
@@ -312,10 +333,141 @@ protected:
             }
             return;
         }
+        const auto modifiers = event->modifiers();
+        if (!isReadOnly() && autoIndent && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+            && (modifiers == Qt::NoModifier || modifiers == Qt::KeypadModifier)) {
+            insertAutoIndent();
+            return;
+        }
+        const bool unindent = event->key() == Qt::Key_Backtab
+                           || (event->key() == Qt::Key_Tab && modifiers == Qt::ShiftModifier);
+        if (!isReadOnly() && (unindent || (event->key() == Qt::Key_Tab && modifiers == Qt::NoModifier))) {
+            auto cursor = textCursor();
+            if (unindent || cursor.hasSelection()) {
+                editIndentLines(cursor, false, [this, unindent](const QString &old) {
+                    if (unindent) return removeIndentLevel(old);
+                    return old + (useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t"));
+                });
+            } else if (useSpaces) {
+                const int column = indentationColumns(cursor.block().text().left(cursor.positionInBlock()));
+                cursor.insertText(QString(indentWidth - column % indentWidth, ' '));
+                setTextCursor(cursor);
+            } else QPlainTextEdit::keyPressEvent(event);
+            return;
+        }
+        if (!isReadOnly() && autoIndent && event->key() == Qt::Key_Backspace && modifiers == Qt::NoModifier) {
+            auto cursor = textCursor();
+            const auto prefix = cursor.block().text().left(cursor.positionInBlock());
+            if (!cursor.hasSelection() && !prefix.isEmpty() && leadingIndent(prefix) == prefix) {
+                cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+                cursor.insertText(removeIndentLevel(prefix));
+                setTextCursor(cursor);
+                return;
+            }
+        }
         QPlainTextEdit::keyPressEvent(event);
     }
 
 private:
+    int indentWidth = 4;
+    bool useSpaces = true, autoIndent = true, blankDedent = true;
+    QString editorLanguage;
+
+    static QString leadingIndent(const QString &line) {
+        qsizetype count = 0;
+        while (count < line.size() && (line[count] == ' ' || line[count] == '\t')) ++count;
+        return line.left(count);
+    }
+
+    int indentationColumns(const QString &text) const {
+        int result = 0;
+        for (const auto ch : text)
+            result += ch == '\t' ? indentWidth - result % indentWidth : 1;
+        return result;
+    }
+
+    QString removeIndentLevel(const QString &indent) const {
+        const int current = indentationColumns(indent);
+        if (!current) return indent;
+        const int target = ((current - 1) / indentWidth) * indentWidth;
+        int column = 0;
+        qsizetype pos = 0;
+        for (; pos < indent.size(); ++pos) {
+            const int next = column + (indent[pos] == '\t' ? indentWidth - column % indentWidth : 1);
+            if (next > target) break;
+            column = next;
+        }
+        return indent.left(pos) + QString(target - column, ' ');
+    }
+
+    void editIndentLines(QTextCursor selection, bool all,
+                         const std::function<QString(const QString &)> &edit) {
+        const bool selected = selection.hasSelection();
+        const bool reverse = selection.anchor() > selection.position();
+        const int first = all ? 0 : selection.selectionStart();
+        const int last = all ? document()->characterCount() - 1 : selection.selectionEnd();
+        auto block = document()->findBlock(first);
+        const auto end = document()->findBlock(selected && last > first ? last - 1 : last);
+        const int lastBlock = end.blockNumber();
+        const int firstBlock = block.blockNumber();
+        QTextCursor work(document());
+        work.beginEditBlock();
+        for (; block.isValid() && block.blockNumber() <= lastBlock; block = block.next()) {
+            const auto old = leadingIndent(block.text());
+            const auto next = edit(old);
+            if (next == old) continue;
+            work.setPosition(block.position());
+            work.setPosition(block.position() + old.size(), QTextCursor::KeepAnchor);
+            work.insertText(next);
+        }
+        work.endEditBlock();
+        if (selected) {
+            const auto start = document()->findBlockByNumber(firstBlock);
+            const auto finish = document()->findBlockByNumber(lastBlock);
+            const int a = start.position(), b = finish.position() + finish.length() - 1;
+            selection.setPosition(reverse ? b : a);
+            selection.setPosition(reverse ? a : b, QTextCursor::KeepAnchor);
+        }
+        setTextCursor(selection);
+    }
+
+    void insertAutoIndent() {
+        auto cursor = textCursor();
+        cursor.beginEditBlock();
+        if (cursor.hasSelection()) cursor.removeSelectedText();
+        const auto line = cursor.block().text();
+        const auto prefix = line.left(cursor.positionInBlock());
+        const auto indentation = leadingIndent(prefix);
+        auto next = indentation;
+        const bool python = editorLanguage == "Python";
+        if (python && blankDedent && !indentation.isEmpty() && line == indentation) {
+            // The previous line is already blank; a second Enter leaves one scope.
+            cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            next = removeIndentLevel(indentation);
+        } else if (python && prefix != indentation) {
+            static const QRegularExpression suite(QStringLiteral(
+                R"(^\s*(?:async\s+)?(?:if|elif|else|for|while|try|except\*?|finally|with|def|class|match|case)\b)"));
+            // Mask quoted text and comments before checking the last significant character.
+            static const QRegularExpression fragments(QStringLiteral(R"PY("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$)PY"));
+            auto statement = prefix;
+            statement.remove(fragments);
+            const auto trimmed = statement.trimmed();
+            // A suite header ends in a colon outside a same-line bracket continuation.
+            int nesting = 0;
+            for (const auto ch : trimmed) {
+                if (ch == '(' || ch == '[' || ch == '{') ++nesting;
+                if (ch == ')' || ch == ']' || ch == '}') --nesting;
+            }
+            if (trimmed.endsWith(':') && nesting <= 0 &&
+                (suite.match(trimmed).hasMatch() || trimmed.startsWith(')') || trimmed.startsWith(']')))
+                next += useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t");
+        }
+        cursor.insertText("\n" + next);
+        cursor.endEditBlock();
+        setTextCursor(cursor);
+    }
+
     class Gutter : public QWidget {
     public:
         explicit Gutter(Editor *editor) : QWidget(editor), owner(editor) {}
@@ -725,6 +877,13 @@ public:
         file->addAction(tr("Close Tab"), QKeySequence::Close, this, [this] { closeTab(tabs.currentIndex()); });
 
         auto *edit = menuBar()->addMenu(tr("&Edit"));
+        auto *indentation = edit->addMenu(tr("Indentation"));
+        indentation->addAction(tr("Leading tabs to spaces"), this, [this] {
+            if (auto *doc = current(); doc && !doc->source->isReadOnly()) doc->source->convertIndentation(true);
+        });
+        indentation->addAction(tr("Leading spaces to tabs"), this, [this] {
+            if (auto *doc = current(); doc && !doc->source->isReadOnly()) doc->source->convertIndentation(false);
+        });
         edit->addAction(tr("Undo"), QKeySequence::Undo, this, [this] { if (current()) current()->source->undo(); });
         edit->addAction(tr("Redo"), QKeySequence::Redo, this, [this] { if (current()) current()->source->redo(); });
         edit->addAction(tr("Find…"), QKeySequence::Find, this, [this] { showFind(); });
@@ -1031,6 +1190,7 @@ private:
                          QColor(theme == "Dark" ? "#a0a0a0" : "#616161"));
         palette.setColor(QPalette::Disabled, QPalette::WindowText, palette.color(QPalette::Disabled, QPalette::Text));
         qApp->setPalette(palette);
+        terminal.applyAppearance();
         qApp->setStyleSheet(QStringLiteral(
             "QMenuBar, QMenu { background: %1; color: %2; }"
             "QMenu { border: 1px solid %3; padding: 4px; }"
@@ -1092,7 +1252,26 @@ private:
         uiSize->setRange(-5, 12);
         uiSize->setValue(settings.value("preferences/uiZoom", 0).toInt());
         form->addRow(tr("Interface font adjustment"), uiSize);
+        auto *indentSize = new QSpinBox(&dialog);
+        indentSize->setRange(1, 8);
+        indentSize->setValue(settings.value("editor/indentWidth", 4).toInt());
+        form->addRow(tr("Indent width"), indentSize);
+        auto *indentSpaces = new QCheckBox(tr("Insert spaces instead of tabs"), &dialog);
+        indentSpaces->setChecked(settings.value("editor/indentSpaces", true).toBool());
+        form->addRow(indentSpaces);
+        auto *indentAuto = new QCheckBox(tr("Auto-indent on Enter"), &dialog);
+        indentAuto->setChecked(settings.value("editor/autoIndent", true).toBool());
+        form->addRow(indentAuto);
+        auto *indentDedent = new QCheckBox(tr("Python: dedent on Enter from an indented blank line"), &dialog);
+        indentDedent->setChecked(settings.value("editor/pythonBlankDedent", true).toBool());
+        form->addRow(indentDedent);
         QFont editor = codeFont();
+        QFont terminalFont = TerminalPanel::configuredFont();
+        QColor terminalText = settings.value("terminal/text").value<QColor>();
+        QColor terminalBackground = settings.value("terminal/background").value<QColor>();
+        auto *loadProfile = new QCheckBox(tr("Load PowerShell profile in new sessions"), &dialog);
+        loadProfile->setChecked(settings.value("terminal/loadPowerShellProfile", false).toBool());
+        form->addRow(loadProfile);
         QFont status = statusBar()->font();
         QColor color = settings.value("preferences/statusColor").value<QColor>();
         auto fontPicker = [&](const QString &label, QFont &font) {
@@ -1108,6 +1287,30 @@ private:
             form->addRow(label, button);
         };
         fontPicker(tr("Editor font"), editor);
+        fontPicker(tr("Terminal font"), terminalFont);
+        auto pickTerminalColor = [&](const QString &label, QColor &value, QPalette::ColorRole role) {
+            auto *button = new QPushButton(value.isValid() ? value.name() : tr("Follow theme"), &dialog);
+            auto *target = &value;
+            connect(button, &QPushButton::clicked, &dialog, [&, button, target, role] {
+                const auto chosen = QColorDialog::getColor(
+                    target->isValid() ? *target : qApp->palette().color(role), &dialog);
+                if (!chosen.isValid()) return;
+                *target = chosen;
+                button->setText(chosen.name());
+            });
+            form->addRow(label, button);
+            return button;
+        };
+        auto *terminalTextButton = pickTerminalColor(tr("Terminal text color"), terminalText, QPalette::Text);
+        auto *terminalBackgroundButton = pickTerminalColor(tr("Terminal background"), terminalBackground, QPalette::Base);
+        auto *resetTerminal = new QPushButton(tr("Reset terminal colors"), &dialog);
+        connect(resetTerminal, &QPushButton::clicked, &dialog, [&] {
+            terminalText = QColor();
+            terminalBackground = QColor();
+            terminalTextButton->setText(tr("Follow theme"));
+            terminalBackgroundButton->setText(tr("Follow theme"));
+        });
+        form->addRow(resetTerminal);
         fontPicker(tr("Status bar font"), status);
         auto *colorButton = new QPushButton(color.isValid() ? color.name() : tr("Default"), &dialog);
         connect(colorButton, &QPushButton::clicked, &dialog, [&] {
@@ -1128,6 +1331,14 @@ private:
         settings.setValue("preferences/rtl", rtl->isChecked());
         settings.setValue("preferences/uiZoom", uiSize->value());
         settings.setValue("preferences/editorFont", editor);
+        settings.setValue("editor/indentWidth", indentSize->value());
+        settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
+        settings.setValue("editor/autoIndent", indentAuto->isChecked());
+        settings.setValue("editor/pythonBlankDedent", indentDedent->isChecked());
+        settings.setValue("terminal/font", terminalFont);
+        settings.setValue("terminal/text", terminalText);
+        settings.setValue("terminal/background", terminalBackground);
+        settings.setValue("terminal/loadPowerShellProfile", loadProfile->isChecked());
         settings.setValue("preferences/statusFont", status);
         settings.setValue("preferences/statusColor", color);
         applyStyle();
@@ -1662,6 +1873,24 @@ int main(int argc, char **argv) {
         if (cpp.source->zoom != 1) return 8;
         cpp.source->setDirection(Qt::RightToLeft);
         if (cpp.source->document()->defaultTextOption().textDirection() != Qt::RightToLeft) return 9;
+        Document python("sample.py", "def greet():");
+        python.source->moveCursor(QTextCursor::End);
+        const auto enter = [&] {
+            QKeyEvent key(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(python.source, &key);
+        };
+        enter();
+        if (python.source->textCursor().block().text() != "    ") return 10;
+        python.source->insertPlainText("pass");
+        enter();
+        if (python.source->textCursor().block().text() != "    ") return 11;
+        enter();
+        if (!python.source->textCursor().block().text().isEmpty()) return 12;
+        python.source->setPlainText("def greet():\n\tpass");
+        python.source->convertIndentation(true);
+        if (python.source->toPlainText() != "def greet():\n    pass") return 13;
+        python.source->undo();
+        if (python.source->toPlainText() != "def greet():\n\tpass") return 14;
         CommandConsole console;
         if (console.process.state() != QProcess::NotRunning || !console.output.toPlainText().isEmpty())
             return 1;
