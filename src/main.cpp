@@ -1,3 +1,4 @@
+#include <QProcessEnvironment>
 #include <QStyleHints>
 #include <QToolBar>
 #include "terminal.hpp"
@@ -428,11 +429,45 @@ public:
 
 struct Project { QString file; QString name; QString root; };
 
+static QStringList languageServerPaths() {
+    auto paths = qEnvironmentVariable("PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+#ifdef Q_OS_WIN
+    for (const auto &key : QStringList{
+            R"(HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment)",
+            R"(HKEY_CURRENT_USER\Environment)"}) {
+        const auto value = QSettings(key, QSettings::NativeFormat).value("Path").toString();
+        const auto original = value.toStdWString();
+        const DWORD required = ExpandEnvironmentStringsW(original.c_str(), nullptr, 0);
+        std::wstring expanded(required, L'\0');
+        const DWORD length = required ? ExpandEnvironmentStringsW(original.c_str(), expanded.data(), required) : 0;
+        if (length && length <= required)
+            paths.append(QString::fromWCharArray(expanded.data(), length - 1).split(';', Qt::SkipEmptyParts));
+    }
+    for (const auto &variable : {"ProgramFiles", "ProgramW6432", "LOCALAPPDATA", "USERPROFILE", "SystemDrive"}) {
+        const auto base = qEnvironmentVariable(variable);
+        if (base.isEmpty()) continue;
+        const QDir directory(base + (QString(variable) == "SystemDrive" ? "/" : ""));
+        for (const auto &suffix : {"LLVM/bin", "Programs/LLVM/bin", "scoop/apps/llvm/current/bin",
+                                   "msys64/ucrt64/bin", "msys64/mingw64/bin", "msys64/clang64/bin"})
+            paths.append(directory.filePath(suffix));
+    }
+#endif
+    for (auto &path : paths) {
+        path = path.trimmed();
+        if (path.startsWith('"') && path.endsWith('"') && path.size() >= 2) path = path.mid(1, path.size() - 2);
+    }
+    paths.removeAll(QString());
+    paths.removeDuplicates();
+    return paths;
+}
+
 class OutlineClient : public QObject {
 public:
     explicit OutlineClient(QObject *parent) : QObject(parent) {
         connect(&process, &QProcess::readyReadStandardOutput, this, [this] { read(); });
-        connect(&process, &QProcess::readyReadStandardError, this, [this] { process.readAllStandardError(); });
+        connect(&process, &QProcess::readyReadStandardError, this, [this] {
+            serverError = (serverError + process.readAllStandardError()).right(2048);
+        });
         connect(&process, &QProcess::started, this, [this] {
             send("initialize", {{"processId", qint64(QCoreApplication::applicationPid())},
                 {"rootUri", QUrl::fromLocalFile(root).toString()},
@@ -446,7 +481,10 @@ public:
         });
         connect(&process, &QProcess::finished, this, [this] {
             ready = false;
-            if (!stopping) status(tr("Language server stopped."));
+            if (!stopping) {
+                const auto detail = QString::fromLocal8Bit(serverError).trimmed().section('\n', -1);
+                status(detail.isEmpty() ? tr("Language server stopped.") : tr("Language server stopped: %1").arg(detail));
+            }
         });
         debounce.setSingleShot(true);
         debounce.setInterval(280);
@@ -457,10 +495,14 @@ public:
         stop();
         root = directory;
         readBuffer.clear();
+        serverError.clear();
         requestRevision.clear();
         definitionRevision.clear();
         stopping = false;
         process.setWorkingDirectory(directory);
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("PATH", languageServerPaths().join(QDir::listSeparator()));
+        process.setProcessEnvironment(environment);
         process.start(program, arguments);
     }
     void stop() {
@@ -509,7 +551,7 @@ public:
 private:
     QProcess process;
     QTimer debounce;
-    QByteArray readBuffer;
+    QByteArray readBuffer, serverError;
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
     int version = 0, requestId = 10, revision = 0;
@@ -636,10 +678,10 @@ public:
         connect(&tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
             if (!model.isDir(index)) openFile(model.filePath(index));
         });
-        auto *folders = dock(tr("Files"), &tree, Qt::LeftDockWidgetArea);
+        auto *folders = dock(tr("Files"), &tree, Qt::RightDockWidgetArea);
         folders->setObjectName("Files");
         folderDock = folders;
-        auto *projectsDock = dock(tr("Projects"), &projectsView, Qt::LeftDockWidgetArea);
+        auto *projectsDock = dock(tr("Projects"), &projectsView, Qt::RightDockWidgetArea);
         projectsDock->setObjectName("Projects");
         symbols.setHeaderLabels({tr("Name"), tr("Kind")});
         auto *symbolsDock = dock(tr("Code Explorer"), &symbols, Qt::LeftDockWidgetArea);
@@ -655,14 +697,22 @@ public:
         outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
-        resizeDocks({folders}, {260}, Qt::Horizontal);
+
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
         terminalDock = dock(tr("Terminal"), &terminal, Qt::BottomDockWidgetArea);
         auto *consoleDock = dock(tr("Task Console"), &console, Qt::BottomDockWidgetArea);
         consoleDock->setObjectName("TaskConsole");
         consoleDock->hide();
         terminalDock->setObjectName("Terminal");
-        terminalDock->hide();
+        setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
+        setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+        splitDockWidget(projectsDock, folders, Qt::Vertical);
+        splitDockWidget(problemsDock, terminalDock, Qt::Horizontal);
+        problemsDock->show();
+        terminalDock->show();
+        resizeDocks({symbolsDock, projectsDock}, {220, 220}, Qt::Horizontal);
+        resizeDocks({problemsDock, terminalDock}, {220, 760}, Qt::Horizontal);
+        resizeDocks({problemsDock}, {220}, Qt::Vertical);
 
         auto *file = menuBar()->addMenu(tr("&File"));
         file->addAction(tr("&New"), QKeySequence::New, this, [this] { addDocument({}, {}); });
@@ -820,7 +870,7 @@ public:
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
-        restoreState(settings.value("dockState").toByteArray(), 1);
+        if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
     void closeFolder() {
@@ -894,7 +944,7 @@ protected:
             if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
-        settings.setValue("dockState", saveState(1));
+        settings.setValue("dockStateDevelopment", saveState(1));
         settings.setValue("folder", standaloneFolder);
         settings.setValue("workspace", workspace);
         QStringList savedPaths;
@@ -1230,11 +1280,13 @@ private:
     }
     void openLayout() {
         const auto layouts = QSettings().value("workspace/layouts").toMap();
-        if (layouts.isEmpty()) { statusBar()->showMessage(tr("No saved layouts"), 4000); return; }
+        auto names = layouts.keys();
+        const auto preset = tr("Development (default)");
+        names.prepend(preset);
         bool accepted;
         const auto name = QInputDialog::getItem(this, tr("Open layout"), tr("Layout"),
-                                              layouts.keys(), 0, false, &accepted);
-        if (accepted) restoreState(layouts.value(name).toByteArray(), 1);
+                                              names, 0, false, &accepted);
+        if (accepted) restoreState(name == preset ? defaultLayout : layouts.value(name).toByteArray(), 1);
     }
     static QString languageId(const Document *doc) {
         if (doc->language == "C/C++")
@@ -1253,20 +1305,29 @@ private:
             return;
         }
         const auto key = serverKey(doc);
-        const auto configured = QSettings().value("lsp/" + key).toString();
+        const auto configured = QSettings().value("lsp/" + key).toString().trimmed();
         QStringList args = configured.isEmpty() ? QStringList{key} : QProcess::splitCommand(configured);
         if (key == "perlnavigator" && configured.isEmpty()) args.append("--stdio");
         if (args.isEmpty()) return;
         auto program = args.takeFirst();
-        if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program);
-        if (program.isEmpty()) {
-            problem(tr("Could not find %1. Install the language server or set its command under Development.").arg(key));
-            return;
+        if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
+        if (program.isEmpty() || !QFileInfo(program).isFile()) {
+            if (QMessageBox::question(this, tr("Find language server"),
+                tr("MyEd could not locate %1. Browse to the installed executable?").arg(key)) != QMessageBox::Yes) return;
+            program = QFileDialog::getOpenFileName(this, tr("Select %1 executable").arg(key));
+            if (program.isEmpty()) return;
+            QSettings().setValue("lsp/" + key, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(program)));
         }
-        QString root = activeRoot.isEmpty() ? QFileInfo(doc->path).absolutePath() : activeRoot;
+        QString root = QFileInfo(doc->path).absolutePath();
+        if (!activeRoot.isEmpty()) {
+            const auto relative = QDir(activeRoot).relativeFilePath(doc->path);
+            if (!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"))
+                root = activeRoot;
+        }
         if (key == "clangd" && QFileInfo(QDir(root).filePath("build/compile_commands.json")).isFile()
             && !QFileInfo(QDir(root).filePath("compile_commands.json")).isFile())
             args.append("--compile-commands-dir=" + QDir(root).filePath("build"));
+        statusBar()->showMessage(tr("Starting %1").arg(QDir::toNativeSeparators(program)), 8000);
         outlineKind = key;
         outline.start(program, args, root);
         refreshOutline();
