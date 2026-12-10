@@ -15,6 +15,10 @@
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <functional>
+#include <QProcessEnvironment>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 inline QStringList languageServerPaths() {
     auto paths = qEnvironmentVariable("PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts);
