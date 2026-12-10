@@ -225,7 +225,7 @@ void Window::showProjectSearch() {
             if (file.size() > 1024 * 1024 || !file.open(QIODevice::ReadOnly)) continue;
             const auto original = file.readAll();
             QStringDecoder decode(QStringDecoder::Utf8);
-            const auto decoded = decode(original);
+            const QString decoded = decode(original);
             if (decode.hasError() || decoded.contains(QChar::Null) || !decoded.contains(needle, sensitivity)) continue;
             if (replacement.size() > needle.size() &&
                 decoded.size() + qint64(decoded.count(needle, sensitivity)) * (replacement.size() - needle.size())
@@ -251,7 +251,7 @@ void Window::showProjectSearch() {
                 start = end + 1;
             }
             bytesInPreview += original.size() + encoded.size();
-            changes.append({path, original, encoded, item});
+            changes.append(Change{path, original, encoded, item});
         }
         const bool more = files->hasNext();
         if (more && examined < 15000 && changes.size() < 300 && bytesInPreview < 24 * 1024 * 1024) return;
