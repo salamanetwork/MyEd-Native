@@ -1,5 +1,8 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QMap>
+#include <QToolButton>
+#include <QHBoxLayout>
 #include <QPointer>
 #include <QSet>
 #include <QProcessEnvironment>
@@ -145,6 +148,61 @@ private:
     }
 };
 
+struct SyntaxDefinition {
+    QString id, name, lineComment, blockStart, blockEnd;
+    QStringList extensions, keywords;
+};
+
+static QMap<QString, SyntaxDefinition> &syntaxDefinitions() {
+    static QMap<QString, SyntaxDefinition> definitions;
+    return definitions;
+}
+
+static bool parseSyntaxDefinition(const QJsonObject &object, SyntaxDefinition &definition) {
+    definition = {};
+    definition.id = object.value("id").toString();
+    definition.name = object.value("name").toString().trimmed();
+    definition.lineComment = object.value("lineComment").toString();
+    definition.blockStart = object.value("blockCommentStart").toString();
+    definition.blockEnd = object.value("blockCommentEnd").toString();
+    static const QRegularExpression idPattern(R"(^[a-z][a-z0-9_-]{0,63}$)");
+    static const QRegularExpression extensionPattern(R"(^[a-z0-9_+-]{1,32}$)");
+    if (object.value("schemaVersion").toInt() != 1 || !idPattern.match(definition.id).hasMatch() ||
+        definition.name.isEmpty() || definition.name.size() > 80 ||
+        QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl"}.contains(definition.name, Qt::CaseInsensitive) ||
+        definition.blockStart.isEmpty() != definition.blockEnd.isEmpty()) return false;
+    for (const auto &entry : object.value("extensions").toArray()) {
+        const auto extension = entry.toString().toLower();
+        if (!extensionPattern.match(extension).hasMatch()) return false;
+        definition.extensions.append(extension);
+    }
+    for (const auto &entry : object.value("keywords").toArray()) {
+        if (!entry.isString() || entry.toString().isEmpty()) return false;
+        definition.keywords.append(entry.toString());
+    }
+    return !definition.extensions.isEmpty();
+}
+
+static QJsonObject readSyntaxFile(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 128 * 1024) return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+static QDir syntaxDirectory() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation) + "/syntax");
+}
+
+static void loadSyntaxDefinitions() {
+    syntaxDefinitions().clear();
+    const auto directory = syntaxDirectory();
+    for (const auto &name : directory.entryList({"*.json"}, QDir::Files)) {
+        SyntaxDefinition definition;
+        if (parseSyntaxDefinition(readSyntaxFile(directory.filePath(name)), definition))
+            syntaxDefinitions().insert(definition.name, definition);
+    }
+}
+
 class Syntax : public QSyntaxHighlighter {
 public:
     explicit Syntax(QTextDocument *document) : QSyntaxHighlighter(document) {}
@@ -153,6 +211,7 @@ public:
         if (kind == "C/C++") return QStringLiteral("alignas auto bool break case catch char class concept const constexpr continue co_await co_return co_yield decltype default delete do double else enum explicit extern float for friend if inline int long namespace new noexcept nullptr operator private protected public requires return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while").split(' ');
         if (kind == "Python") return QStringLiteral("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield").split(' ');
         if (kind == "Perl") return QStringLiteral("my our local sub use require if elsif else unless while foreach for last next return package print say die warn").split(' ');
+        if (syntaxDefinitions().contains(kind)) return syntaxDefinitions().value(kind).keywords;
         if (kind == "JSON") return {"true", "false", "null"};
         return {};
     }
@@ -190,20 +249,23 @@ protected:
             if (reserved.contains(word.captured())) setFormat(word.capturedStart(), word.capturedLength(), key);
         }
         apply(numbers, key);
-        const bool cpp = kind == "C/C++";
-        const bool hash = kind == "Python" || kind == "Perl";
+        const auto plugin = syntaxDefinitions().value(kind);
+        const auto blockStart = kind == "C/C++" ? QString("/*") : plugin.blockStart;
+        const auto blockEnd = kind == "C/C++" ? QString("*/") : plugin.blockEnd;
+        const auto lineComment = kind == "C/C++" ? QString("//")
+            : kind == "Python" || kind == "Perl" ? QString("#") : plugin.lineComment;
         for (qsizetype pos = 0; pos < line.size();) {
-            if (cpp && ((pos == 0 && previousBlockState() == 1) || line.mid(pos, 2) == "/*")) {
-                const bool continued = pos == 0 && previousBlockState() == 1;
-                const auto end = line.indexOf("*/", continued ? pos : pos + 2);
+            const bool continued = pos == 0 && previousBlockState() == 1;
+            if (!blockStart.isEmpty() && (continued || line.mid(pos, blockStart.size()) == blockStart)) {
+                const auto end = line.indexOf(blockEnd, continued ? pos : pos + blockStart.size());
                 if (end < 0) {
                     setFormat(pos, line.size() - pos, comment);
                     setCurrentBlockState(1);
                     break;
                 }
-                setFormat(pos, end + 2 - pos, comment);
-                pos = end + 2;
-            } else if ((cpp && line.mid(pos, 2) == "//") || (hash && line[pos] == '#')) {
+                setFormat(pos, end + blockEnd.size() - pos, comment);
+                pos = end + blockEnd.size();
+            } else if (!lineComment.isEmpty() && line.mid(pos, lineComment.size()) == lineComment) {
                 setFormat(pos, line.size() - pos, comment);
                 break;
             } else if (line[pos] == '"' || line[pos] == '\'') {
@@ -219,7 +281,7 @@ protected:
                 ++pos;
             }
         }
-        if (line.isEmpty() && cpp && previousBlockState() == 1) setCurrentBlockState(1);
+        if (line.isEmpty() && !blockStart.isEmpty() && previousBlockState() == 1) setCurrentBlockState(1);
     }
 private:
     QString kind = "Text";
@@ -598,11 +660,15 @@ public:
     }
     static QString detect(const QString &path) {
         const auto ext = QFileInfo(path).suffix().toLower();
+        if (!ext.isEmpty()) {
+            for (const auto &definition : syntaxDefinitions())
+                if (definition.extensions.contains(ext)) return definition.name;
+        }
         if (QStringList{"md", "markdown", "mdown"}.contains(ext)) return "Markdown";
         if (QStringList{"edx", "edw", "json"}.contains(ext)) return "JSON";
         if (QStringList{"xml", "xsd", "svg"}.contains(ext)) return "XML";
         if (QStringList{"cpp", "cc", "c", "hpp", "h", "cxx", "hxx"}.contains(ext)) return "C/C++";
-        if (ext == "py" || ext == "pyw") return "Python";
+        if (ext == "py" || ext == "pyw" || ext == "pyi") return "Python";
         if (ext == "pl" || ext == "pm") return "Perl";
         return "Text";
     }
@@ -707,6 +773,7 @@ public:
         requestRevision.clear();
         definitionRevision.clear();
         completionRevision.clear();
+        signatureRevision.clear();
         wantedCompletion = {};
         stopping = false;
         process.setWorkingDirectory(directory);
@@ -767,6 +834,16 @@ public:
             {"context", QJsonObject{{"triggerKind", 1}}}}, requestId);
         return true;
     }
+    bool requestSignature(int line, int column, quint64 sequence) {
+        if (!ready || currentUri.isEmpty()) return false;
+        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (signatureRevision.size() >= 32) signatureRevision.clear();
+        signatureRevision.insert(++requestId, {revision, sequence});
+        send("textDocument/signatureHelp", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
+        return true;
+    }
+    std::function<void(quint64, const QJsonObject &)> signature = [](quint64, const QJsonObject &) {};
     std::function<void(quint64, const QJsonValue &)> completions = [](quint64, const QJsonValue &) {};
     std::function<void(const QJsonArray &)> diagnostics = [](const QJsonArray &) {};
     std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};
@@ -782,6 +859,7 @@ private:
     int version = 0, requestId = 10, revision = 0;
     QHash<int, int> requestRevision, definitionRevision;
     QHash<int, QPair<int, quint64>> completionRevision;
+    QHash<int, QPair<int, quint64>> signatureRevision;
     struct QueuedCompletion { int line = 0, column = 0; quint64 sequence = 0; };
     QueuedCompletion wantedCompletion;
 
@@ -872,6 +950,9 @@ private:
             const auto queued = wantedCompletion;
             wantedCompletion = {};
             if (queued.sequence) requestCompletions(queued.line, queued.column, queued.sequence);
+        } else if (signatureRevision.contains(id.toInt())) {
+            const auto query = signatureRevision.take(id.toInt());
+            if (query.first == revision) signature(query.second, response.value("result").toObject());
         } else if (completionRevision.contains(id.toInt())) {
             const auto query = completionRevision.take(id.toInt());
             if (query.first == revision && !response.contains("error")) completions(query.second, response.value("result"));
@@ -966,6 +1047,46 @@ public:
         resizeDocks({problemsDock, terminalDock}, {220, 760}, Qt::Horizontal);
         resizeDocks({problemsDock}, {220}, Qt::Vertical);
 
+        parametersDock = dock(tr("Parameters"), &parameterHelp, Qt::LeftDockWidgetArea);
+        parametersDock->setObjectName("Parameters");
+        tabifyDockWidget(symbolsDock, parametersDock);
+        parameterHelp.setWordWrap(true);
+        parameterHelp.setTextFormat(Qt::PlainText);
+        parameterHelp.setAlignment(Qt::AlignTop | Qt::AlignLeading);
+        parametersDock->hide();
+        outline.signature = [this](quint64 sequence, const QJsonObject &result) {
+            if (sequence != signatureId || !signatureEditor || !current() ||
+                current()->source != signatureEditor || signatureEditor->textCursor().position() != signaturePosition) return;
+            const auto signatures = result.value("signatures").toArray();
+            const auto index = result.value("activeSignature").toInt();
+            if (index < 0 || index >= signatures.size()) {
+                parameterHelp.setText(tr("No signature at the cursor."));
+                return;
+            }
+            const auto signature = signatures.at(index).toObject();
+            const auto label = signature.value("label").toString();
+            const auto arguments = signature.value("parameters").toArray();
+            const auto active = signature.value("activeParameter").toInt(result.value("activeParameter").toInt());
+            auto help = label;
+            if (active >= 0 && active < arguments.size()) {
+                const auto parameter = arguments.at(active).toObject();
+                const auto name = parameter.value("label");
+                auto display = name.toString();
+                const auto span = name.toArray();
+                if (span.size() == 2) {
+                    const int start = span.at(0).toInt(-1), end = span.at(1).toInt(-1);
+                    if (start >= 0 && end >= start && end <= label.size()) display = label.mid(start, end - start);
+                }
+                if (!display.isEmpty()) help += tr("\n\nCurrent parameter: %1").arg(display);
+                const auto docs = parameter.value("documentation");
+                const auto description = docs.isString() ? docs.toString() : docs.toObject().value("value").toString();
+                if (!description.isEmpty()) help += "\n" + description;
+            }
+            parameterHelp.setText(help);
+            parametersDock->show();
+            parametersDock->raise();
+        };
+
         auto *file = menuBar()->addMenu(tr("&File"));
         file->addAction(tr("&New"), QKeySequence::New, this, [this] { addDocument({}, {}); });
         file->addAction(tr("&Open File…"), QKeySequence::Open, this, [this] {
@@ -1044,18 +1165,6 @@ public:
         direction->addAction(tr("Automatic"), this, [this] { if (current()) current()->source->setDirection(Qt::LayoutDirectionAuto); });
         direction->addAction(tr("Left to right"), this, [this] { if (current()) current()->source->setDirection(Qt::LeftToRight); });
         direction->addAction(tr("Right to left"), this, [this] { if (current()) current()->source->setDirection(Qt::RightToLeft); });
-        auto *language = view->addMenu(tr("Syntax language"));
-        for (const auto &name : QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl"}) {
-            language->addAction(name, this, [this, name] {
-                if (auto *doc = current()) {
-                    doc->setLanguage(name);
-                    if (!doc->canPreview()) setMode(true, false);
-                    else if (!doc->preview->isHidden()) doc->refresh();
-                    updateEditorStatus();
-                    refreshOutline();
-                }
-            });
-        }
         view->addAction(tr("Increase editor text"), QKeySequence::ZoomIn, this, [this] { if (current()) current()->source->adjustZoom(1); });
         view->addAction(tr("Decrease editor text"), QKeySequence::ZoomOut, this, [this] { if (current()) current()->source->adjustZoom(-1); });
         auto *development = menuBar()->addMenu(tr("&Development"));
@@ -1076,6 +1185,31 @@ public:
         });
         tools->addAction(tr("Stop Task Command"), this, [this] { console.stop(); });
         tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
+        addEditorMenus(file, edit, view, development, tools);
+        auto *dockMenu = view->addMenu(tr("Panels"));
+        auto *panelStrip = new QWidget(this);
+        auto *stripLayout = new QHBoxLayout(panelStrip);
+        stripLayout->setContentsMargins(0, 0, 0, 0);
+        const QList<QDockWidget *> dockPanels{folders, projectsDock, symbolsDock, problemsDock,
+                                              terminalDock, consoleDock, parametersDock};
+        for (int i = 0; i < dockPanels.size(); ++i) {
+            auto *panel = dockPanels.at(i);
+            auto *toggle = panel->toggleViewAction();
+            toggle->setShortcut(QKeySequence(QString("Alt+Shift+%1").arg(i + 1)));
+            dockMenu->addAction(toggle);
+            auto *restore = new QToolButton(panelStrip);
+            restore->setDefaultAction(toggle);
+            restore->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            stripLayout->addWidget(restore);
+            dockMenu->addAction(tr("Collapse %1").arg(panel->windowTitle()), panel, &QWidget::hide);
+        }
+        auto *restoreMenu = new QToolButton(panelStrip);
+        restoreMenu->setText(tr("Show Menu Bar"));
+        connect(restoreMenu, &QToolButton::clicked, menuBarToggle, &QAction::trigger);
+        connect(menuBarToggle, &QAction::toggled, restoreMenu, [restoreMenu](bool visible) { restoreMenu->setVisible(!visible); });
+        restoreMenu->hide();
+        stripLayout->addWidget(restoreMenu);
+        statusBar()->addWidget(panelStrip);
         statusBar()->addPermanentWidget(&editorStatus);
         addDocument({}, {});
         auto *panels = addToolBar(tr("Panels"));
@@ -1289,7 +1423,7 @@ private:
             const bool python = path.endsWith(".py", Qt::CaseInsensitive) || path.endsWith(".pyi", Qt::CaseInsensitive);
             static const QRegularExpression py(R"(^[ 	]*(?:(?:async )?def|class)\s+([A-Za-z_]\w*))",
                 QRegularExpression::MultilineOption);
-            static const QRegularExpression cpp(R"((?:class|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?=[:{;]))");
+            static const QRegularExpression cpp(R"(\b(?:class|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?=[:{;]))");
             auto names = (python ? py : cpp).globalMatch(text);
             auto &symbolsForLanguage = projectSymbols[python ? "Python" : "C/C++"];
             while (names.hasNext() && symbolsForLanguage.size() < 6000)
@@ -1297,6 +1431,206 @@ private:
             if (python && symbolsForLanguage.size() < 6000) symbolsForLanguage.insert(QFileInfo(path).baseName());
         }
         if (indexedFiles >= 2200 || !indexFiles->hasNext()) { indexTimer.stop(); indexFiles.reset(); }
+    }
+    QAction *menuBarToggle = nullptr;
+    QLabel parameterHelp;
+    QDockWidget *parametersDock = nullptr;
+    QPointer<Editor> signatureEditor;
+    int signaturePosition = -1;
+    quint64 signatureId = 0;
+    void requestSignature(bool explicitRequest) {
+        auto *doc = current();
+        if (!doc) return;
+        const auto cursor = doc->source->textCursor();
+        signatureEditor = doc->source;
+        signaturePosition = cursor.position();
+        const bool requested = outlineKind == serverKey(doc) &&
+            outline.requestSignature(cursor.blockNumber(), cursor.positionInBlock(), ++signatureId);
+        if (explicitRequest) {
+            parameterHelp.setText(requested ? tr("Waiting for the language server…")
+                : tr("Start the language server for this document to get parameter help."));
+            parametersDock->show();
+            parametersDock->raise();
+        }
+    }
+    void selectSyntax(const QString &language) {
+        if (auto *doc = current()) {
+            doc->setLanguage(language);
+            if (!doc->canPreview()) setMode(true, false);
+            else if (!doc->preview->isHidden()) doc->refresh();
+            updateEditorStatus();
+            refreshOutline();
+        }
+    }
+    void importSyntax() {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Import Syntax Definition"), {}, tr("Syntax JSON (*.json)"));
+        if (path.isEmpty()) return;
+        const auto object = readSyntaxFile(path);
+        SyntaxDefinition definition;
+        if (!parseSyntaxDefinition(object, definition)) {
+            problem(tr("Invalid syntax definition. Check schemaVersion, id, name, extensions, and comment delimiters."));
+            return;
+        }
+        const auto directory = syntaxDirectory();
+        if (!QDir().mkpath(directory.absolutePath())) { problem(tr("Cannot create the syntax directory.")); return; }
+        const auto filename = directory.filePath(definition.id + ".json");
+        if (QFileInfo::exists(filename) && QMessageBox::question(this, tr("Replace syntax definition"),
+            tr("Replace the installed definition for %1?").arg(definition.id)) != QMessageBox::Yes) return;
+        QSaveFile output(filename);
+        const auto bytes = QJsonDocument(object).toJson();
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            problem(output.errorString());
+            return;
+        }
+        loadSyntaxDefinitions();
+        if (current() && Document::detect(current()->path) == definition.name) selectSyntax(definition.name);
+    }
+    void transformSelection(const std::function<QString(QString)> &transform) {
+        if (!current() || current()->source->isReadOnly()) return;
+        auto cursor = current()->source->textCursor();
+        if (!cursor.hasSelection()) return;
+        auto selected = cursor.selectedText();
+        selected.replace(QChar::ParagraphSeparator, '\n');
+        const int start = cursor.selectionStart();
+        cursor.insertText(transform(selected));
+        cursor.setPosition(start, QTextCursor::KeepAnchor);
+        current()->source->setTextCursor(cursor);
+    }
+    void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu) {
+        file->addAction(tr("Save All"), this, [this] {
+            for (int i = 0; i < tabs.count(); ++i) {
+                auto *doc = static_cast<Document *>(tabs.widget(i));
+                if (doc->source->document()->isModified() && !save(doc)) break;
+            }
+        });
+        file->addAction(tr("Close Other Tabs"), this, [this] {
+            const auto *keep = current();
+            for (int i = tabs.count() - 1; i >= 0; --i) {
+                if (tabs.widget(i) == keep) continue;
+                const int count = tabs.count();
+                closeTab(i);
+                if (tabs.count() == count) break;
+            }
+        });
+        file->addAction(tr("Close All Tabs"), this, [this] {
+            while (tabs.count()) {
+                const int count = tabs.count();
+                closeTab(count - 1);
+                if (tabs.count() == count) break;
+            }
+        });
+        file->addAction(tr("Quit"), QKeySequence::Quit, this, &QWidget::close);
+        edit->addSeparator();
+        edit->addAction(tr("Cut"), this, [this] { if (current()) current()->source->cut(); });
+        edit->addAction(tr("Copy"), this, [this] { if (current()) current()->source->copy(); });
+        edit->addAction(tr("Paste"), this, [this] { if (current()) current()->source->paste(); });
+        auto *selection = new QMenu(tr("&Selection"), this);
+        menuBar()->insertMenu(view->menuAction(), selection);
+        selection->addAction(tr("Select All"), this, [this] { if (current()) current()->source->selectAll(); });
+        selection->addAction(tr("Deselect"), this, [this] {
+            if (!current()) return;
+            auto cursor = current()->source->textCursor();
+            cursor.clearSelection();
+            current()->source->setTextCursor(cursor);
+        });
+        auto *capitalization = selection->addMenu(tr("Capitalization"));
+        capitalization->addAction(tr("Uppercase"), this, [this] { transformSelection([](QString text) { return text.toUpper(); }); });
+        capitalization->addAction(tr("Lowercase"), this, [this] { transformSelection([](QString text) { return text.toLower(); }); });
+        selection->addAction(tr("Join Lines"), this, [this] {
+            transformSelection([](QString text) { return text.replace(QRegularExpression(R"([ \t]*\n[ \t]*)"), " "); });
+        });
+        if (const auto actions = edit->actions(); !actions.isEmpty() && actions.first()->menu())
+            selection->addAction(actions.first());
+        auto *go = new QMenu(tr("&Go"), this);
+        menuBar()->insertMenu(lsp->menuAction(), go);
+        go->addAction(tr("Go to Line…"), QKeySequence("Ctrl+G"), this, [this] {
+            auto *doc = current();
+            if (!doc) return;
+            bool accepted = false;
+            const int line = QInputDialog::getInt(this, tr("Go to Line"), tr("Line number"),
+                doc->source->textCursor().blockNumber() + 1, 1, doc->source->blockCount(), 1, &accepted);
+            if (accepted) {
+                doc->source->setTextCursor(QTextCursor(doc->source->document()->findBlockByNumber(line - 1)));
+                doc->source->centerCursor();
+            }
+        });
+        go->addAction(tr("Next Tab"), QKeySequence("Alt+Right"), this, [this] {
+            if (tabs.count()) tabs.setCurrentIndex((tabs.currentIndex() + 1) % tabs.count());
+        });
+        go->addAction(tr("Previous Tab"), QKeySequence("Alt+Left"), this, [this] {
+            if (tabs.count()) tabs.setCurrentIndex((tabs.currentIndex() + tabs.count() - 1) % tabs.count());
+        });
+        lsp->setTitle(tr("&LSP Client"));
+        lsp->addAction(tr("Restart language server"), this, [this] { startLanguageServer(); });
+        lsp->addAction(tr("Signature Help"), QKeySequence("Ctrl+Shift+Space"), this, [this] { requestSignature(true); });
+        view->addAction(tr("Full Screen"), QKeySequence("F11"), this, [this] {
+            if (isFullScreen()) showNormal(); else showFullScreen();
+        });
+        auto *wrap = view->addAction(tr("Wrap Long Lines"));
+        wrap->setCheckable(true);
+        connect(view, &QMenu::aboutToShow, this, [this, wrap] {
+            const QSignalBlocker blocker(wrap);
+            wrap->setChecked(current() && current()->source->lineWrapMode() != QPlainTextEdit::NoWrap);
+        });
+        connect(wrap, &QAction::toggled, this, [this](bool enabled) {
+            if (current()) current()->source->setLineWrapMode(enabled ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+        });
+        auto *tools = menuBar()->addMenu(tr("&Tools"));
+        auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
+        connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
+            syntax->clear();
+            syntax->addAction(tr("Detect from File Name"), this, [this] {
+                if (current()) selectSyntax(Document::detect(current()->path));
+            });
+            const auto languages = QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl"}
+                + syntaxDefinitions().keys();
+            for (const auto &language : languages) {
+                auto *action = syntax->addAction(language, this, [this, language] { selectSyntax(language); });
+                action->setCheckable(true);
+                action->setChecked(current() && current()->language == language);
+            }
+            syntax->addSeparator();
+            syntax->addAction(tr("Import Syntax Definition…"), this, [this] { importSyntax(); });
+        });
+        auto *eol = tools->addMenu(tr("End of Line"));
+        for (const auto &ending : QList<QPair<QString, QByteArray>>{{"LF", "\n"}, {"CRLF", "\r\n"}, {"CR", "\r"}}) {
+            eol->addAction(ending.first, this, [this, ending] {
+                if (auto *doc = current(); doc && !doc->source->isReadOnly() && doc->lineEnding != ending.second) {
+                    doc->lineEnding = ending.second;
+                    doc->source->document()->setModified(true);
+                    updateEditorStatus();
+                }
+            });
+        }
+        auto *bom = tools->addAction(tr("UTF-8 Byte Order Mark"));
+        bom->setCheckable(true);
+        connect(tools, &QMenu::aboutToShow, this, [this, bom] {
+            const QSignalBlocker blocker(bom);
+            bom->setChecked(current() && current()->utf8Bom);
+            bom->setEnabled(current() && !current()->source->isReadOnly());
+        });
+        connect(bom, &QAction::toggled, this, [this](bool enabled) {
+            if (!current()) return;
+            current()->utf8Bom = enabled;
+            current()->source->document()->setModified(true);
+            updateEditorStatus();
+        });
+        auto *settings = menuBar()->addMenu(tr("&Settings"));
+        settings->addAction(tr("Preferences…"), this, [this] { preferences(); });
+        menuBarToggle = settings->addAction(tr("Show Menu Bar"));
+        menuBarToggle->setCheckable(true);
+        menuBarToggle->setChecked(true);
+        menuBarToggle->setShortcut(QKeySequence("Ctrl+M"));
+        addAction(menuBarToggle);
+        connect(menuBarToggle, &QAction::toggled, menuBar(), &QWidget::setVisible);
+        auto *theme = settings->addMenu(tr("Color Scheme"));
+        for (const auto &value : QStringList{"System", "Light", "Dark"}) {
+            theme->addAction(value == "System" ? tr("Follow System") : value, this, [this, value] {
+                QSettings().setValue("preferences/theme", value);
+                applyAppearance();
+            });
+        }
+        terminalMenu->addAction(tr("Show or Focus Terminal"), QKeySequence("F4"), this, [this] { showTerminal(); });
     }
     OutlineClient outline;
     QString outlineKind;
@@ -1662,9 +1996,13 @@ private:
     static QString languageId(const Document *doc) {
         if (doc->language == "C/C++")
             return QFileInfo(doc->path).suffix().toLower() == "c" ? "c" : "cpp";
+        const auto plugin = syntaxDefinitions().constFind(doc->language);
+        if (plugin != syntaxDefinitions().cend()) return plugin->id;
         return doc->language.toLower();
     }
     static QString serverKey(const Document *doc) {
+        const auto plugin = syntaxDefinitions().constFind(doc->language);
+        if (plugin != syntaxDefinitions().cend()) return "syntax-" + plugin->id;
         const auto id = languageId(doc);
         return id == "c" || id == "cpp" ? QString("clangd") : id == "python" ? QString("pylsp")
              : id == "perl" ? QString("perlnavigator") : QString();
@@ -1677,6 +2015,10 @@ private:
         }
         const auto key = serverKey(doc);
         const auto configured = QSettings().value("lsp/" + key).toString().trimmed();
+        if (configured.isEmpty() && key.startsWith("syntax-")) {
+            if (interactive) statusBar()->showMessage(tr("Configure a language server command for this syntax first."), 6000);
+            return;
+        }
         QStringList args = configured.isEmpty() ? QStringList{key} : QProcess::splitCommand(configured);
         if (key == "perlnavigator" && configured.isEmpty()) args.append("--stdio");
         if (args.isEmpty()) return;
@@ -1714,7 +2056,8 @@ private:
         bool accepted;
         auto command = QInputDialog::getText(this, tr("Language server command"),
             tr("Executable and arguments for %1").arg(key), QLineEdit::Normal,
-            settings.value("lsp/" + key, key == "perlnavigator" ? key + " --stdio" : key).toString(), &accepted);
+            settings.value("lsp/" + key, key.startsWith("syntax-") ? QString() :
+                key == "perlnavigator" ? key + " --stdio" : key).toString(), &accepted);
         if (accepted) settings.setValue("lsp/" + key, command.trimmed());
     }
     void refreshOutline(bool clear = true) {
@@ -1918,6 +2261,15 @@ private:
             completionPosition = cursor.position();
             outline.requestCompletions(cursor.blockNumber(), cursor.positionInBlock(), ++completionId);
         };
+        connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
+            if (current() != doc || !doc->source->hasFocus()) return;
+            QTimer::singleShot(0, doc, [this, doc] {
+                if (current() != doc) return;
+                const auto cursor = doc->source->textCursor();
+                const auto left = cursor.block().text().left(cursor.positionInBlock());
+                if (left.endsWith('(') || left.endsWith(',')) requestSignature(false);
+            });
+        });
         doc->source->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(doc->source, &QWidget::customContextMenuRequested, this, [this, doc](const QPoint &position) {
             auto menu = std::unique_ptr<QMenu>(doc->source->createStandardContextMenu());
@@ -2038,9 +2390,18 @@ int main(int argc, char **argv) {
     app.setApplicationName(QStringLiteral("MyEd Native"));
     app.setOrganizationName(QStringLiteral("MyEd"));
     QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() + "/fonts/FiraCode-Medium.ttf");
+    loadSyntaxDefinitions();
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) {
         if (!window.verifyContexts()) return 5;
+        SyntaxDefinition definition;
+        const QJsonObject syntax{{"schemaVersion", 1}, {"id", "myed-test"}, {"name", "MyEd Test"},
+            {"extensions", QJsonArray{"myed-test"}}, {"keywords", QJsonArray{"sample"}}};
+        if (!parseSyntaxDefinition(syntax, definition)) return 25;
+        syntaxDefinitions().insert(definition.name, definition);
+        Document custom("sample.myed-test", "sample");
+        if (custom.language != definition.name || !Syntax::keywords(custom.language).contains("sample")) return 26;
+        syntaxDefinitions().remove(definition.name);
         Document json("settings.json", "{\"enabled\":true}");
         json.refresh();
         if (!json.canPreview() || !json.preview->toPlainText().contains("\"enabled\": true")) return 6;

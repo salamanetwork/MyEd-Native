@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mini",
+  "name": "Mini Language",
+  "extensions": ["mini"],
+  "keywords": ["let", "function", "class", "return", "if", "else", "while", "true", "false", "null"],
+  "lineComment": "//",
+  "blockCommentStart": "/*",
+  "blockCommentEnd": "*/"
+}
