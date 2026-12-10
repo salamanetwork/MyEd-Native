@@ -3,6 +3,7 @@
 #include <QMouseEvent>
 #include <QToolTip>
 #include <QScrollBar>
+#include <QScrollArea>
 #include <QScreen>
 #include <QListView>
 #include <QStandardItemModel>
@@ -365,7 +366,7 @@ public:
                     setTextCursor(cursor);
                 });
         completionTimer.setSingleShot(true);
-        completionTimer.setInterval(45);
+        completionTimer.setInterval(20);
         connect(&completionTimer, &QTimer::timeout, this, [this] {
             if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
         });
@@ -503,6 +504,7 @@ public:
         signatureTip.move(qBound(bounds.left(), point.x(), bounds.right() - width + 1), y);
         signatureTip.show();
     }
+    quint64 completionGeneration = 0;
     QHash<QString, QJsonObject> completionItems;
     std::function<void(Editor *, int, bool, bool)> inspectSymbol;
     void displayHover(int position, const QString &text) {
@@ -570,6 +572,10 @@ protected:
     }
 
     void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down) {
+            ++completionGeneration;
+            completionTimer.stop();
+        }
         if (event->key() == Qt::Key_Escape) hideSignature();
         if (completion.popup()->isVisible()) {
             switch (event->key()) {
@@ -586,6 +592,11 @@ protected:
             return;
         }
         const auto modifiers = event->modifiers();
+        if (!isReadOnly() && (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier
+            && event->text().size() == 1 && typeDelimiter(event->text().at(0))) {
+            completion.popup()->hide();
+            return;
+        }
         if (!isReadOnly() && autoIndent && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
             && (modifiers == Qt::NoModifier || modifiers == Qt::KeypadModifier)) {
             insertAutoIndent();
@@ -699,6 +710,56 @@ private:
         setTextCursor(selection);
     }
 
+    bool braceLanguage() const {
+        return QStringList{"C/C++", "Java", "JavaScript", "TypeScript", "C#", "Rust", "Go", "GLSL", "Perl", "JSON"}
+            .contains(editorLanguage, Qt::CaseInsensitive);
+    }
+
+    bool typeDelimiter(QChar character) {
+        const QString opens = "([{", closes = ")]}";
+        const auto opening = opens.indexOf(character), closing = closes.indexOf(character);
+        if (opening < 0 && closing < 0) return false;
+        const QSettings settings;
+        auto cursor = textCursor();
+        const auto line = cursor.block().text();
+        const auto prefix = line.left(cursor.positionInBlock());
+        const auto suffix = line.mid(cursor.positionInBlock());
+        const bool pair = settings.value("editor/pair" + QString(character == '(' || character == ')' ? "Parens"
+            : character == '[' || character == ']' ? "Squares" : "Braces"), false).toBool();
+        if (closing >= 0) {
+            const bool skip = pair && !cursor.hasSelection() && suffix.startsWith(character);
+            if (character == '}' && braceLanguage() && autoIndent && !cursor.hasSelection() &&
+                prefix == leadingIndent(prefix) && !prefix.isEmpty() && !skip &&
+                settings.value("editor/braceIndent", true).toBool()) {
+                cursor.beginEditBlock();
+                cursor.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+                cursor.insertText(removeIndentLevel(prefix) + character);
+                cursor.endEditBlock();
+            } else if (skip) cursor.movePosition(QTextCursor::Right);
+            else return false;
+        } else {
+            QString placement;
+            if (character == '{' && braceLanguage() && !cursor.hasSelection() && suffix.trimmed().isEmpty()) {
+                const auto style = settings.value("editor/braceStyle", "asTyped").toString();
+                const auto header = prefix.trimmed();
+                if (style == "allman" && (header.endsWith(')') || header == "else" || header == "try" || header == "do"))
+                    placement = "\n" + leadingIndent(prefix);
+            }
+            if (!pair && placement.isEmpty()) return false;
+            const auto selected = cursor.selectedText();
+            cursor.beginEditBlock();
+            cursor.insertText(placement + character + selected);
+            if (pair) {
+                const int inner = cursor.position();
+                cursor.insertText(QString(closes.at(opening)));
+                cursor.setPosition(inner);
+            }
+            cursor.endEditBlock();
+        }
+        setTextCursor(cursor);
+        return true;
+    }
+
     void insertAutoIndent() {
         auto cursor = textCursor();
         cursor.beginEditBlock();
@@ -731,7 +792,16 @@ private:
                 (suite.match(trimmed).hasMatch() || trimmed.startsWith(')') || trimmed.startsWith(']')))
                 next += useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t");
         }
+        const auto suffix = line.mid(prefix.size()).trimmed();
+        const bool braceScope = braceLanguage() && prefix.trimmed().endsWith('{') &&
+            QSettings().value("editor/braceIndent", true).toBool();
+        if (braceScope) next += useSpaces ? QString(indentWidth, ' ') : QStringLiteral("\t");
         cursor.insertText("\n" + next);
+        if (braceScope && suffix.startsWith('}')) {
+            const int inner = cursor.position();
+            cursor.insertText("\n" + indentation);
+            cursor.setPosition(inner);
+        }
         cursor.endEditBlock();
         setTextCursor(cursor);
     }
@@ -1291,19 +1361,21 @@ public:
         outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.completions = [this](quint64 id, const QJsonValue &result) {
-            if (id != completionId || !completionEditor || !current() ||
+            if (id != completionId || !completionEditor || completionGeneration != completionEditor->completionGeneration || !current() ||
                 completionEditor != current()->source || completionEditor->textCursor().position() != completionPosition) return;
             const auto items = result.isArray() ? result.toArray() : result.toObject().value("items").toArray();
             QStringList values;
             completionEditor->completionItems.clear();
             static const QRegularExpression identifier(R"(^[\p{L}_][\p{L}\p{N}_]*$)");
+            const auto prefix = completionEditor->completionPrefix();
             for (const auto &candidate : items) {
+                if (values.size() >= 100) break;
                 const auto item = candidate.toObject();
                 if (item.value("insertTextFormat").toInt() == 2) continue;
                 auto insertion = item.value("textEdit").toObject().value("newText").toString();
                 if (insertion.isEmpty()) insertion = item.value("insertText").toString();
                 if (insertion.isEmpty()) insertion = item.value("label").toString().trimmed();
-                if (identifier.match(insertion).hasMatch() && !completionEditor->completionItems.contains(insertion)) {
+                if (insertion.startsWith(prefix, Qt::CaseInsensitive) && identifier.match(insertion).hasMatch() && !completionEditor->completionItems.contains(insertion)) {
                     values.append(insertion);
                     completionEditor->completionItems.insert(insertion, item);
                 }
@@ -1528,9 +1600,14 @@ public:
         });
     }
 
-    void restoreSession() {
+    void restoreLayout() {
         QSettings settings;
         restoreGeometry(settings.value("geometry").toByteArray());
+        if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
+    }
+
+    void restoreSession() {
+        QSettings settings;
         const auto folder = settings.value("folder").toString();
         if (QFileInfo(folder).isDir()) standaloneFolder = folder;
         const auto definition = settings.value("workspace").toString();
@@ -1549,7 +1626,6 @@ public:
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
-        if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
     void closeFolder() {
@@ -1670,7 +1746,7 @@ private:
     QPointer<Editor> hoverEditor;
     quint64 hoverId = 0;
     int hoverPosition = -1;
-    quint64 completionId = 0;
+    quint64 completionId = 0, completionGeneration = 0;
     int completionPosition = -1;
     QPointer<Editor> completionEditor;
     QString indexRoot;
@@ -2064,7 +2140,14 @@ private:
         QSettings settings;
         QDialog dialog(this);
         dialog.setWindowTitle(tr("MyEd Preferences"));
-        auto *form = new QFormLayout(&dialog);
+        dialog.resize(650, 640);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *scroll = new QScrollArea(&dialog);
+        scroll->setWidgetResizable(true);
+        auto *page = new QWidget(scroll);
+        auto *form = new QFormLayout(page);
+        scroll->setWidget(page);
+        layout->addWidget(scroll);
         auto *theme = new QComboBox(&dialog);
         theme->addItem(tr("Follow system (default)"), "System");
         theme->addItem(tr("Light"), "Light");
@@ -2093,6 +2176,22 @@ private:
         auto *indentAuto = new QCheckBox(tr("Auto-indent on Enter"), &dialog);
         indentAuto->setChecked(settings.value("editor/autoIndent", true).toBool());
         form->addRow(indentAuto);
+        auto option = [&](const QString &label, const QString &key, bool defaultValue) {
+            auto *box = new QCheckBox(label, &dialog);
+            box->setChecked(settings.value(key, defaultValue).toBool());
+            form->addRow(box);
+            return box;
+        };
+        auto *pairParens = option(tr("Close parentheses () automatically"), "editor/pairParens", false);
+        auto *pairSquares = option(tr("Close square brackets [] automatically"), "editor/pairSquares", false);
+        auto *pairBraces = option(tr("Close braces {} automatically"), "editor/pairBraces", false);
+        auto *braceIndent = option(tr("Indent inside brace blocks and dedent on closing brace"), "editor/braceIndent", true);
+        auto *restoreBeforeShow = option(tr("Restore layout before showing the window"), "startup/layoutBeforeShow", true);
+        auto *braceStyle = new QComboBox(&dialog);
+        braceStyle->addItem(tr("Same line (K&R / Java)"), "asTyped");
+        braceStyle->addItem(tr("New line for block headers (Allman)"), "allman");
+        braceStyle->setCurrentIndex(qMax(0, braceStyle->findData(settings.value("editor/braceStyle", "asTyped"))));
+        form->addRow(tr("Opening brace placement"), braceStyle);
         auto *indentDedent = new QCheckBox(tr("Python: dedent on Enter from an indented blank line"), &dialog);
         indentDedent->setChecked(settings.value("editor/pythonBlankDedent", true).toBool());
         form->addRow(indentDedent);
@@ -2171,7 +2270,7 @@ private:
         connect(resetColor, &QPushButton::clicked, &dialog, [&] { color = QColor(); colorButton->setText(tr("Default")); });
         form->addRow(resetColor);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        form->addRow(buttons);
+        layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted) return;
@@ -2189,6 +2288,12 @@ private:
         settings.setValue("editor/completionChars", completionChars->value());
         settings.setValue("editor/indentWidth", indentSize->value());
         settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
+        settings.setValue("editor/pairParens", pairParens->isChecked());
+        settings.setValue("editor/pairSquares", pairSquares->isChecked());
+        settings.setValue("editor/pairBraces", pairBraces->isChecked());
+        settings.setValue("editor/braceIndent", braceIndent->isChecked());
+        settings.setValue("editor/braceStyle", braceStyle->currentData());
+        settings.setValue("startup/layoutBeforeShow", restoreBeforeShow->isChecked());
         settings.setValue("editor/autoIndent", indentAuto->isChecked());
         settings.setValue("editor/pythonBlankDedent", indentDedent->isChecked());
         settings.setValue("terminal/font", terminalFont);
@@ -2656,6 +2761,7 @@ private:
             const auto cursor = editor->textCursor();
             completionEditor = editor;
             completionPosition = cursor.position();
+            completionGeneration = editor->completionGeneration;
             outline.requestCompletions(cursor.blockNumber(), cursor.positionInBlock(), ++completionId);
         };
         connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
@@ -2809,6 +2915,14 @@ int main(int argc, char **argv) {
         if (cpp.source->zoom != 1) return 8;
         cpp.source->setDirection(Qt::RightToLeft);
         if (cpp.source->document()->defaultTextOption().textDirection() != Qt::RightToLeft) return 9;
+        Document braces("sample.cpp", "int add(int a, int b) {");
+        braces.source->moveCursor(QTextCursor::End);
+        QKeyEvent newline(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(braces.source, &newline);
+        if (braces.source->toPlainText() != "int add(int a, int b) {\n    ") return 27;
+        QKeyEvent closeBrace(QEvent::KeyPress, Qt::Key_BraceRight, Qt::NoModifier, "}");
+        QApplication::sendEvent(braces.source, &closeBrace);
+        if (braces.source->toPlainText() != "int add(int a, int b) {\n}") return 28;
         Document python("sample.py", "def greet():");
         python.source->moveCursor(QTextCursor::End);
         const auto enter = [&] {
@@ -2842,7 +2956,12 @@ int main(int argc, char **argv) {
         QTimer::singleShot(8000, &app, [&] { console.stop(); app.exit(4); });
         return app.exec();
     }
+    const bool earlyLayout = QSettings().value("startup/layoutBeforeShow", true).toBool();
+    if (earlyLayout) window.restoreLayout();
     window.show();
-    QTimer::singleShot(0, &window, [&window] { window.restoreSession(); });
+    QTimer::singleShot(0, &window, [&window, earlyLayout] {
+        if (!earlyLayout) window.restoreLayout();
+        window.restoreSession();
+    });
     return app.exec();
 }
