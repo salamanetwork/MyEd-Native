@@ -456,6 +456,7 @@ public:
         root = directory;
         readBuffer.clear();
         requestRevision.clear();
+        definitionRevision.clear();
         stopping = false;
         process.setWorkingDirectory(directory);
         process.start(program, arguments);
@@ -486,6 +487,20 @@ public:
         ++revision;
         if (ready) debounce.start();
     }
+    bool goToDefinition(int line, int column) {
+        if (!ready || currentUri.isEmpty()) return false;
+        if (debounce.isActive()) {
+            debounce.stop();
+            synchronize();
+        }
+        if (definitionRevision.size() >= 64) definitionRevision.clear();
+        definitionRevision.insert(++requestId, revision);
+        send("textDocument/definition", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
+        return true;
+    }
+    std::function<void(const QJsonArray &)> diagnostics = [](const QJsonArray &) {};
+    std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};
     std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {};
     std::function<void(const QString &)> status = [](const QString &) {};
 
@@ -496,7 +511,7 @@ private:
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
     int version = 0, requestId = 10, revision = 0;
-    QHash<int, int> requestRevision;
+    QHash<int, int> requestRevision, definitionRevision;
 
     void send(const QString &method, const QJsonObject &params, int id = 0) {
         QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}};
@@ -565,7 +580,17 @@ private:
             write(reply);
             return;
         }
-        if (!method.isEmpty()) return;
+        if (!method.isEmpty()) {
+            if (method == "textDocument/publishDiagnostics") {
+                const auto params = response.value("params").toObject();
+                const auto reported = QUrl(params.value("uri").toString());
+                const auto reportedVersion = params.value("version");
+                if (reported.isLocalFile() && reported == QUrl(currentUri) && openUri == currentUri
+                    && (!reportedVersion.isDouble() || reportedVersion.toInt() == version))
+                    diagnostics(params.value("diagnostics").toArray());
+            }
+            return;
+        }
         if (id.toInt() == 1) {
             if (response.contains("error")) { status(tr("Language server initialization failed.")); return; }
             ready = true;
@@ -574,6 +599,10 @@ private:
             synchronize();
         } else if (id.toInt() == 2 && stopping) {
             send("exit", {});
+        } else if (definitionRevision.contains(id.toInt())) {
+            if (definitionRevision.take(id.toInt()) != revision) return;
+            if (response.contains("error")) status(tr("The language server could not find the definition."));
+            else definition(response.value("result"));
         } else if (requestRevision.contains(id.toInt()) && requestRevision.take(id.toInt()) == revision) {
             if (response.contains("error")) status(tr("The language server could not return document symbols."));
             else symbols(response.value("result").toArray());
@@ -616,6 +645,14 @@ public:
         symbolsDock->setObjectName("CodeExplorer");
         connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); };
+        problems.setHeaderLabels({tr("Severity"), tr("Line"), tr("Message")});
+        auto *problemsDock = dock(tr("Problems"), &problems, Qt::BottomDockWidgetArea);
+        problemsDock->setObjectName("Problems");
+        problemsDock->hide();
+        connect(&problems, &QTreeWidget::itemActivated, this,
+                [this](QTreeWidgetItem *item) { navigateSymbol(item); });
+        outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
+        outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
         resizeDocks({folders}, {260}, Qt::Horizontal);
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
@@ -679,6 +716,7 @@ public:
         view->addAction(folders->toggleViewAction());
         view->addAction(projectsDock->toggleViewAction());
         view->addAction(symbolsDock->toggleViewAction());
+        view->addAction(problemsDock->toggleViewAction());
         view->addAction(terminalDock->toggleViewAction());
         auto *layouts = view->addMenu(tr("Layouts"));
         layouts->addAction(tr("Create or save layout…"), this, [this] { saveLayout(); });
@@ -713,7 +751,13 @@ public:
         auto *development = menuBar()->addMenu(tr("&Development"));
         development->addAction(tr("Start language server"), this, [this] { startLanguageServer();  });
         development->addAction(tr("Configure language server command…"), this, [this] { configureServer(); });
-        development->addAction(tr("Stop language server"), this, [this] { outline.stop(); symbols.clear(); });
+        development->addAction(tr("Go to Definition"), QKeySequence("F12"), this, [this] { requestDefinition(); });
+        development->addAction(tr("Show Problems"), this, [problemsDock] { problemsDock->show(); });
+        development->addAction(tr("Stop language server"), this, [this] {
+            outline.stop();
+            symbols.clear();
+            problems.clear();
+        });
         auto *tools = menuBar()->addMenu(tr("&Terminal"));
         tools->addAction(tr("Open Terminal"), this, [this] {
             syncConsole();
@@ -871,7 +915,7 @@ private:
     QLineEdit *queryEdit = nullptr;
     QCheckBox *caseCheck = nullptr, *wordCheck = nullptr, *regexCheck = nullptr;
     QLabel *searchFeedback = nullptr;
-    QTreeWidget symbols;
+    QTreeWidget symbols, problems;
     OutlineClient outline;
     QString outlineKind;
     QPalette defaultPalette;
@@ -1196,7 +1240,10 @@ private:
         if (accepted) settings.setValue("lsp/" + key, command.trimmed());
     }
     void refreshOutline(bool clear = true) {
-        if (clear) symbols.clear();
+        if (clear) {
+            symbols.clear();
+            problems.clear();
+        }
         const auto *doc = current();
         if (!doc || serverKey(doc) != outlineKind || !outline.running()) {
             outline.update({}, {}, {});
@@ -1234,15 +1281,69 @@ private:
             if (parent) parent->addChild(item); else symbols.addTopLevelItem(item);
             item->setData(0, Qt::UserRole, position.value("line").toInt(-1));
             item->setData(0, Qt::UserRole + 1, position.value("character").toInt());
+            item->setData(0, Qt::UserRole + 2, location.value("uri").toString());
+            addSymbols(definition.value("children").toArray(), item, depth + 1);
+            if (depth == 0) item->setExpanded(true);
         }
     }
+    void showDiagnostics(const QJsonArray &entries) {
+        problems.clear();
+        for (const auto &entry : entries) {
+            const auto issue = entry.toObject();
+            const auto start = issue.value("range").toObject().value("start").toObject();
+            const int line = start.value("line").toInt(-1);
+            if (line < 0) continue;
+            const int severity = issue.value("severity").toInt();
+            const auto kind = severity == 1 ? tr("Error") : severity == 2 ? tr("Warning")
+                            : severity == 3 ? tr("Information") : severity == 4 ? tr("Hint") : tr("Diagnostic");
+            const auto message = issue.value("message").toString();
+            auto *item = new QTreeWidgetItem(&problems, QStringList{kind, QString::number(line + 1), message});
+            item->setData(0, Qt::UserRole, line);
+            item->setData(0, Qt::UserRole + 1, start.value("character").toInt());
+            item->setToolTip(2, message);
+        }
+    }
+    void requestDefinition() {
+        const auto *doc = current();
+        if (!doc || doc->path.isEmpty() || serverKey(doc) != outlineKind) return;
+        const auto cursor = doc->source->textCursor();
+        if (!outline.goToDefinition(cursor.blockNumber(), cursor.positionInBlock()))
+            statusBar()->showMessage(tr("Start the language server before going to a definition."), 5000);
+    }
+    void displayDefinition(const QJsonValue &result) {
+        const auto list = result.isArray() ? result.toArray() : QJsonArray{result};
+        for (const auto &value : list) {
+            const auto target = value.toObject();
+            const bool link = target.contains("targetUri");
+            const auto uri = QUrl(target.value(link ? "targetUri" : "uri").toString());
+            if (!uri.isLocalFile() || !QFileInfo(uri.toLocalFile()).isFile()) continue;
+            const auto start = target.value(link ? "targetSelectionRange" : "range").toObject().value("start").toObject();
+            openFile(uri.toLocalFile());
+            if (current() && current()->path == QFileInfo(uri.toLocalFile()).canonicalFilePath())
+                navigatePosition(start.value("line").toInt(-1), start.value("character").toInt());
+            return;
+        }
+        statusBar()->showMessage(tr("No local source definition found."), 5000);
+    }
     void navigateSymbol(QTreeWidgetItem *item) {
+        const int line = item->data(0, Qt::UserRole).toInt();
+        const int column = item->data(0, Qt::UserRole + 1).toInt();
+        const auto uri = QUrl(item->data(0, Qt::UserRole + 2).toString());
+        if (uri.isLocalFile()) {
+            const auto path = QFileInfo(uri.toLocalFile()).canonicalFilePath();
+            if (path.isEmpty()) return;
+            openFile(path);
+            if (!current() || current()->path != path) return;
+        }
+        navigatePosition(line, column);
+    }
+    void navigatePosition(int line, int column) {
         auto *doc = current();
-        if (!doc) return;
-        const auto block = doc->source->document()->findBlockByNumber(item->data(0, Qt::UserRole).toInt());
+        if (!doc || line < 0) return;
+        const auto block = doc->source->document()->findBlockByNumber(line);
         if (!block.isValid()) return;
         QTextCursor cursor(block);
-        const auto offset = qBound(0, item->data(0, Qt::UserRole + 1).toInt(), block.length() - 1);
+        const auto offset = qBound(0, column, block.length() - 1);
         cursor.setPosition(block.position() + offset);
         if (doc->source->isHidden()) setMode(true, false);
         doc->source->setTextCursor(cursor);
@@ -1312,6 +1413,7 @@ private:
             menu->addSeparator();
             menu->addAction(tr("Find in document…"), this, [this] { showFind(); });
             menu->addAction(tr("Find next"), this, [this] { findNext(); });
+            menu->addAction(tr("Go to Definition"), this, [this] { requestDefinition(); });
             menu->exec(doc->source->viewport()->mapToGlobal(position));
         });
         connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
@@ -1397,6 +1499,7 @@ private:
         doc->source->document()->setModified(false);
         label(doc);
         syncConsole();
+        refreshOutline();
         return true;
     }
     bool confirm(Document *doc) {
