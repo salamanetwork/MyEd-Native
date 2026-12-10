@@ -131,6 +131,10 @@ void Window::preferences() {
         uiSize->setRange(-5, 12);
         uiSize->setValue(settings.value("preferences/uiZoom", 0).toInt());
         form->addRow(tr("Interface font adjustment"), uiSize);
+        auto *historyLimit = new QSpinBox(&dialog);
+        historyLimit->setRange(1, 10000);
+        historyLimit->setValue(settings.value("editor/historyLimit", 20).toInt());
+        form->addRow(tr("Undo / Redo history limit"), historyLimit);
         auto *indentSize = new QSpinBox(&dialog);
         indentSize->setRange(1, 8);
         indentSize->setValue(settings.value("editor/indentWidth", 4).toInt());
@@ -251,6 +255,7 @@ void Window::preferences() {
         settings.setValue("editor/keywordCompletion", keywordCompletion->isChecked());
         settings.setValue("editor/wordCompletion", wordCompletion->isChecked());
         settings.setValue("editor/completionChars", completionChars->value());
+        settings.setValue("editor/historyLimit", historyLimit->value());
         settings.setValue("editor/indentWidth", indentSize->value());
         settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
         settings.setValue("editor/pairParens", pairParens->isChecked());

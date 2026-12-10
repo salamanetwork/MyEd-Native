@@ -192,8 +192,8 @@ Window::Window() : outline(this) {
         indentation->addAction(tr("Leading spaces to tabs"), this, [this] {
             if (auto *doc = current(); doc && !doc->source->isReadOnly()) doc->source->convertIndentation(false);
         });
-        edit->addAction(tr("Undo"), QKeySequence::Undo, this, [this] { if (current()) current()->source->undo(); });
-        edit->addAction(tr("Redo"), QKeySequence::Redo, this, [this] { if (current()) current()->source->redo(); });
+        edit->addAction(tr("Undo"), QKeySequence::Undo, this, [this] { if (current()) current()->replay(false); });
+        edit->addAction(tr("Redo"), QKeySequence::Redo, this, [this] { if (current()) current()->replay(true); });
         edit->addAction(tr("Find…"), QKeySequence::Find, this, [this] { showFind(); });
         edit->addAction(tr("Find next"), QKeySequence::FindNext, this, [this] { findNext(); });
         edit->addAction(tr("Find previous"), QKeySequence::FindPrevious, this, [this] { findNext(true); });
@@ -400,6 +400,18 @@ void Window::transformSelection(const std::function<QString(QString)> &transform
     }
 
 void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu) {
+    auto *split = view->addMenu(tr("Split Editor"));
+    split->addAction(tr("Side by side"), this, [this] { if (current()) current()->splitCode(Qt::Horizontal); });
+    split->addAction(tr("Above and below"), this, [this] { if (current()) current()->splitCode(Qt::Vertical); });
+    split->addAction(tr("Close split"), this, [this] { if (current()) current()->closeCodeSplit(); });
+    auto *compare = file->addMenu(tr("Compare"));
+    compare->addAction(tr("With last saved"), this, [this] { compareDocument("saved"); });
+    compare->addAction(tr("With Git HEAD"), this, [this] { compareDocument("head"); });
+    compare->addAction(tr("With another file…"), this, [this] { compareDocument("file"); });
+    file->addAction(tr("New Workspace File…"), this, [this] { newWorkspaceFile(); });
+    auto *palette = menuBar()->addAction(tr("Command Palette…"), this, [this] { quickOpen(true); });
+    palette->setShortcut(QKeySequence("Ctrl+Shift+P"));
+
         file->addAction(tr("Save All"), this, [this] {
             for (int i = 0; i < tabs.count(); ++i) {
                 auto *doc = static_cast<Document *>(tabs.widget(i));

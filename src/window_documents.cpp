@@ -78,6 +78,10 @@ void Window::addDocument(const QString &path, const QString &text) {
         connect(doc->source, &QWidget::customContextMenuRequested, this, [this, doc](const QPoint &position) {
             auto menu = std::unique_ptr<QMenu>(doc->source->createStandardContextMenu());
             menu->addSeparator();
+            auto *undo = menu->addAction(tr("Undo edit"), doc->source, &Editor::undo);
+            undo->setEnabled(doc->source->hasUndo());
+            auto *redo = menu->addAction(tr("Redo edit"), doc->source, &Editor::redo);
+            redo->setEnabled(doc->source->hasRedo());
             menu->addAction(tr("Find in document…"), this, [this] { showFind(); });
             menu->addAction(tr("Find next"), this, [this] { findNext(); });
             menu->addAction(tr("Go to Definition"), this, [this] { requestDefinition(); });
@@ -191,7 +195,7 @@ void Window::closeTab(int index) {
 void Window::setMode(bool source, bool preview) {
         auto *doc = current();
         if (!doc || (preview && !doc->canPreview())) return;
-        doc->source->setVisible(source);
+        doc->showSource(source);
         doc->preview->setVisible(preview);
         if (preview) doc->refresh();
     }

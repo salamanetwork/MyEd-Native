@@ -43,8 +43,12 @@ void Window::restoreSession() {
             if (!restored.isEmpty()) setProjects(restored, 0);
         }
         updateContext();
+        const auto splits = settings.value("editorSplits").toMap();
         for (const auto &file : settings.value("files").toStringList()) {
-            if (QFileInfo(file).isFile()) openFile(file, false);
+            if (!QFileInfo(file).isFile()) continue;
+            openFile(file, false);
+            if (current() && current()->path == QFileInfo(file).canonicalFilePath())
+                current()->restoreCodeSplit(splits.value(file).toMap());
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
@@ -123,6 +127,7 @@ void Window::closeEvent(QCloseEvent *event) {
         settings.setValue("folder", standaloneFolder);
         settings.setValue("workspace", workspace);
         QStringList savedPaths;
+        QVariantMap splits;
         QStringList projectPaths;
         for (const auto &project : projects) projectPaths.append(project.file);
         int selected = 0;
@@ -131,8 +136,11 @@ void Window::closeEvent(QCloseEvent *event) {
             if (doc->path.isEmpty()) continue;
             if (i == tabs.currentIndex()) selected = savedPaths.size();
             savedPaths.append(doc->path);
+            const auto split = doc->codeSplitState();
+            if (!split.isEmpty()) splits.insert(doc->path, split);
         }
         settings.setValue("files", savedPaths);
+        settings.setValue("editorSplits", splits);
         settings.setValue("projects", projectPaths);
         settings.setValue("activeTab", selected);
         console.stop();

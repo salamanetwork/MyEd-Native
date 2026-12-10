@@ -20,7 +20,9 @@ public:
         previewRefresh.setSingleShot(true);
         previewRefresh.setInterval(150);
         connect(&previewRefresh, &QTimer::timeout, this, [this] { refresh(); });
-        addWidget(source);
+        editors = new QSplitter(Qt::Horizontal, this);
+        editors->addWidget(source);
+        addWidget(editors);
         addWidget(preview);
         if (!path.isEmpty())
             preview->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath() + '/'));
@@ -63,6 +65,42 @@ public:
                 : text);
         }
     }
+    void splitCode(Qt::Orientation orientation) {
+        editors->setOrientation(orientation);
+        if (!second) {
+            second = new QPlainTextEdit(editors);
+            second->setDocument(source->document());
+            second->setFont(source->font());
+            second->setLineWrapMode(QPlainTextEdit::NoWrap);
+            second->setTabStopDistance(source->tabStopDistance());
+            second->setTextCursor(source->textCursor());
+            editors->addWidget(second);
+        }
+        editors->setSizes({1, 1});
+        second->setFocus();
+    }
+    void closeCodeSplit() { delete second; second = nullptr; source->setFocus(); }
+    QVariantMap codeSplitState() const {
+        if (!second) return {};
+        return {{"layout", editors->saveState()}, {"firstCursor", source->textCursor().position()},
+            {"secondCursor", second->textCursor().position()}, {"firstScroll", source->verticalScrollBar()->value()},
+            {"secondScroll", second->verticalScrollBar()->value()}, {"orientation", int(editors->orientation())}};
+    }
+    void restoreCodeSplit(const QVariantMap &state) {
+        if (state.isEmpty()) return;
+        splitCode(state.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal);
+        editors->restoreState(state.value("layout").toByteArray());
+        const auto restoreView = [&](QPlainTextEdit *editor, const QString &caret, const QString &scroll) {
+            auto cursor = editor->textCursor();
+            cursor.setPosition(qBound(0, state.value(caret).toInt(), editor->document()->characterCount() - 1));
+            editor->setTextCursor(cursor);
+            editor->verticalScrollBar()->setValue(state.value(scroll).toInt());
+        };
+        restoreView(source, "firstCursor", "firstScroll");
+        restoreView(second, "secondCursor", "secondScroll");
+    }
+    void showSource(bool show) { editors->setVisible(show); }
+    void replay(bool redo) { source->replay(redo, second && second->hasFocus() ? second : source); }
     QString language;
     QTimer previewRefresh;
     QString path;
@@ -70,4 +108,7 @@ public:
     bool utf8Bom = false;
     Editor *source;
     QTextBrowser *preview;
+private:
+    QSplitter *editors;
+    QPlainTextEdit *second = nullptr;
 };

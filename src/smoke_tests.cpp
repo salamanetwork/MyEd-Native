@@ -45,6 +45,15 @@ int runSmokeTests(QApplication &app, Window &window) {
     if (python.source->toPlainText() != "def greet():\n    pass") return 13;
     python.source->undo();
     if (python.source->toPlainText() != "def greet():\n\tpass") return 14;
+    Document history("history.txt", "");
+    for (int i = 0; i < 25; ++i) history.source->insertPlainText("x");
+    for (int i = 0; i < 25; ++i) history.source->undo();
+    if (history.source->toPlainText() != "xxxxx") return 30;
+    for (int i = 0; i < 25; ++i) history.source->redo();
+    if (history.source->toPlainText() != QString(25, 'x')) return 31;
+    history.splitCode(Qt::Horizontal);
+    if (history.codeSplitState().isEmpty()) return 32;
+    history.closeCodeSplit();
     CommandConsole console;
     if (console.process.state() != QProcess::NotRunning || !console.output.toPlainText().isEmpty())
         return 1;

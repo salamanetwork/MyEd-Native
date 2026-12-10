@@ -87,7 +87,10 @@ private:
     void selectSyntax(const QString &language);
     void importSyntax();
     void transformSelection(const std::function<QString(QString)> &transform);
-    void quickOpen();
+    void quickOpen(bool palette = false);
+    void compareDocument(const QString &base);
+    void newWorkspaceFile();
+    void webSearch();
     void showProjectSearch();
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
     OutlineClient outline;

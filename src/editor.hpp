@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include "edit_history.hpp"
 #include <QPlainTextEdit>
 #include <QStandardItemModel>
 #include <QCompleter>
@@ -43,7 +44,7 @@ inline QIcon codeIcon(QWidget *widget, int kind, bool completion) {
 
 class Editor : public QPlainTextEdit {
 public:
-    Editor(const QString &text, QWidget *parent) : QPlainTextEdit(text, parent) {
+    Editor(const QString &text, QWidget *parent) : QPlainTextEdit(text, parent), history(document()) {
         auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         font.setPointSize(14);
         setFont(font);
@@ -104,6 +105,16 @@ public:
 
     ~Editor() override { completion.popup()->removeEventFilter(this); }
 
+    void undo() { replay(false); }
+    void redo() { replay(true); }
+    bool hasUndo() const { return history.canUndo(); }
+    bool hasRedo() const { return history.canRedo(); }
+    void replay(bool forward, QPlainTextEdit *target = nullptr) {
+        if (isReadOnly()) return;
+        const auto cursor = history.apply(forward);
+        if (!cursor.isNull()) (target ? target : this)->setTextCursor(cursor);
+    }
+
     void setLanguage(const QString &kind) {
         editorLanguage = kind;
         highlighter->setLanguage(kind);
@@ -133,6 +144,7 @@ public:
     }
 
     void applyIndentSettings() {
+        history.setLimit(QSettings().value("editor/historyLimit", 20).toInt());
         QSettings settings;
         indentWidth = qBound(1, settings.value("editor/indentWidth", 4).toInt(), 8);
         useSpaces = settings.value("editor/indentSpaces", true).toBool();
@@ -299,6 +311,8 @@ protected:
     }
 
     void keyPressEvent(QKeyEvent *event) override {
+        if (event->matches(QKeySequence::Undo)) { undo(); return; }
+        if (event->matches(QKeySequence::Redo)) { redo(); return; }
         if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down) {
             ++completionGeneration;
             completionTimer.stop();
@@ -374,6 +388,7 @@ protected:
     }
 
 private:
+    EditHistory history;
     QTimer completionTimer;
     int indentWidth = 4;
     bool useSpaces = true, autoIndent = true, blankDedent = true;

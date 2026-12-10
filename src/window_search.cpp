@@ -24,57 +24,107 @@
 #include <QStatusBar>
 #include <QTextDocument>
 #include <QTimer>
+#include <QShortcut>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QUrlQuery>
+#include <QClipboard>
+#include <QTextBlockFormat>
 #include <QVBoxLayout>
 
-void Window::quickOpen() {
+void Window::quickOpen(bool palette) {
         auto root = activeRoot;
         if (root.isEmpty() && current() && !current()->path.isEmpty()) root = QFileInfo(current()->path).absolutePath();
-        if (root.isEmpty() || QDir(root).isRoot()) {
+        if (!palette && (root.isEmpty() || QDir(root).isRoot())) {
             statusBar()->showMessage(tr("Choose a workspace folder for Quick Open."), 5000);
             return;
         }
         QDialog dialog(this);
-        dialog.setWindowTitle(tr("Quick Open"));
+        dialog.setWindowTitle(palette ? tr("Command Palette") : tr("Quick Open"));
         dialog.resize(720, 440);
         auto *layout = new QVBoxLayout(&dialog);
         auto *query = new QLineEdit(&dialog);
         auto *results = new QListWidget(&dialog);
-        query->setPlaceholderText(tr("Filter workspace files by name or path"));
+        query->setPlaceholderText(palette ? tr("Type a file name, or > for commands") : tr("Filter workspace files by name or path"));
         layout->addWidget(query);
         layout->addWidget(results);
         const QDir directory(root);
-        QDirIterator entries(root, QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        std::unique_ptr<QDirIterator> entries;
+        if (!root.isEmpty() && !directory.isRoot())
+            entries = std::make_unique<QDirIterator>(root, QDir::Files | QDir::Readable | QDir::NoSymLinks,
+                                                     QDirIterator::Subdirectories);
         QStringList files;
-        QTimer populate(&dialog);
-        populate.setInterval(0);
+        if (current() && !current()->path.isEmpty())
+            files.append(directory.relativeFilePath(current()->path));
+        const QList<QPair<QString, std::function<void()>>> commands{
+            {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
+            {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
+            {tr("Close Editor Split"), [this] { if (current()) current()->closeCodeSplit(); }},
+            {tr("Compare with Last Saved"), [this] { compareDocument("saved"); }},
+            {tr("Compare with Git HEAD"), [this] { compareDocument("head"); }},
+            {tr("Compare with Another File"), [this] { compareDocument("file"); }},
+            {tr("Find in Workspace"), [this] { showProjectSearch(); }},
+            {tr("Find in Document"), [this] { showFind(); }},
+            {tr("New File"), [this] { newWorkspaceFile(); }},
+            {tr("Web Search"), [this] { webSearch(); }},
+            {tr("Preferences"), [this] { preferences(); }},
+        };
+        const auto commandMode = [&] { return palette && query->text().trimmed().startsWith('>'); };
         const auto addResult = [results, &directory](const QString &relative) {
             auto *item = new QListWidgetItem(relative, results);
             item->setData(Qt::UserRole, directory.filePath(relative));
         };
-        connect(&populate, &QTimer::timeout, &dialog, [&] {
-            for (int i = 0; i < 180 && entries.hasNext() && files.size() < 15000; ++i) {
-                const auto relative = directory.relativeFilePath(entries.next());
-                files.append(relative);
-                if (results->count() < 400 && relative.contains(query->text().trimmed(), Qt::CaseInsensitive))
-                    addResult(relative);
-            }
-            if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
-            if (!entries.hasNext() || files.size() >= 15000) populate.stop();
-        });
-        connect(query, &QLineEdit::textChanged, &dialog, [&] {
+        const auto refresh = [&] {
             results->clear();
-            for (const auto &relative : files) {
+            const auto filter = query->text().trimmed();
+            if (commandMode()) {
+                for (qsizetype i = 0; i < commands.size(); ++i) {
+                    if (!commands.at(i).first.contains(filter.mid(1).trimmed(), Qt::CaseInsensitive)) continue;
+                    auto *item = new QListWidgetItem(commands.at(i).first, results);
+                    item->setData(Qt::UserRole + 1, int(i));
+                }
+            } else for (const auto &relative : files) {
                 if (results->count() >= 400) break;
-                if (relative.contains(query->text().trimmed(), Qt::CaseInsensitive)) addResult(relative);
+                if (relative.contains(filter, Qt::CaseInsensitive)) addResult(relative);
             }
             if (results->count()) results->setCurrentRow(0);
+        };
+        QTimer populate;
+        connect(&populate, &QTimer::timeout, &dialog, [&] {
+            QElapsedTimer time;
+            time.start();
+            while (entries->hasNext() && files.size() < 15000 && time.elapsed() < 8) {
+                const auto relative = directory.relativeFilePath(entries->next());
+                if (!files.isEmpty() && relative == files.first()) continue;
+                files.append(relative);
+                if (!commandMode() && results->count() < 400 &&
+                    relative.contains(query->text().trimmed(), Qt::CaseInsensitive)) addResult(relative);
+            }
+            if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
+            if (!entries->hasNext() || files.size() >= 15000) populate.stop();
+        });
+        connect(query, &QLineEdit::textChanged, &dialog, refresh);
+        auto *down = new QShortcut(QKeySequence(Qt::Key_Down), query);
+        down->setContext(Qt::WidgetShortcut);
+        connect(down, &QShortcut::activated, &dialog, [results] {
+            if (results->currentRow() + 1 < results->count()) results->setCurrentRow(results->currentRow() + 1);
+        });
+        auto *up = new QShortcut(QKeySequence(Qt::Key_Up), query);
+        up->setContext(Qt::WidgetShortcut);
+        connect(up, &QShortcut::activated, &dialog, [results] {
+            if (results->currentRow() > 0) results->setCurrentRow(results->currentRow() - 1);
         });
         connect(query, &QLineEdit::returnPressed, &dialog, [&] { if (results->currentItem()) dialog.accept(); });
         connect(results, &QListWidget::itemActivated, &dialog, [&] { dialog.accept(); });
-        populate.start();
+        refresh();
+        if (entries) populate.start(0);
         query->setFocus();
-        if (dialog.exec() == QDialog::Accepted && results->currentItem())
-            openFile(results->currentItem()->data(Qt::UserRole).toString());
+        const auto accepted = dialog.exec() == QDialog::Accepted;
+        populate.stop();
+        if (!accepted || !results->currentItem()) return;
+        const auto command = results->currentItem()->data(Qt::UserRole + 1);
+        if (command.isValid()) commands.at(command.toInt()).second();
+        else openFile(results->currentItem()->data(Qt::UserRole).toString());
     }
 
 void Window::showFind() {
@@ -296,5 +346,180 @@ void Window::showProjectSearch() {
         reset();
         message->setText(tr("%1 updated, %2 skipped. Preview again before making more replacements.").arg(replaced).arg(skipped));
     });
+    dialog.exec();
+}
+
+void Window::newWorkspaceFile() {
+    const auto path = QFileDialog::getSaveFileName(this, tr("New Workspace File"), activeRoot);
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        problem(tr("Could not create the file: %1").arg(file.errorString()));
+        return;
+    }
+    file.close();
+    openFile(path);
+}
+
+void Window::webSearch() {
+    auto query = current() ? current()->source->textCursor().selectedText() : QString();
+    query.replace(QChar::ParagraphSeparator, ' ');
+    bool accepted = false;
+    query = QInputDialog::getText(this, tr("Web Search"), tr("Query to send to DuckDuckGo"),
+                                QLineEdit::Normal, query, &accepted).trimmed();
+    if (!accepted || query.isEmpty()) return;
+    QUrl url("https://duckduckgo.com/");
+    QUrlQuery parameters;
+    parameters.addQueryItem("q", query);
+    url.setQuery(parameters);
+    QDesktopServices::openUrl(url);
+}
+
+void Window::compareDocument(const QString &base) {
+    auto *doc = current();
+    if (!doc || (doc->path.isEmpty() && base != "file")) {
+        problem(tr("Save the current document first."));
+        return;
+    }
+
+    QByteArray bytes;
+    QString title;
+    if (base == "head") {
+        const auto git = QStandardPaths::findExecutable("git");
+        if (git.isEmpty()) { problem(tr("Git executable was not found.")); return; }
+        const QFileInfo file(doc->path);
+        QProcess process;
+        process.setWorkingDirectory(file.absolutePath());
+        process.start(git, {"show", "HEAD:./" + file.fileName()});
+        if (!process.waitForFinished(2000) || process.exitCode() != 0 ||
+            process.exitStatus() != QProcess::NormalExit) {
+            problem(tr("Could not read this file from Git HEAD. Check that it is tracked and committed."));
+            return;
+        }
+        bytes = process.readAllStandardOutput();
+        title = tr("Git HEAD");
+    } else {
+        const auto path = base == "saved" ? doc->path
+            : QFileDialog::getOpenFileName(this, tr("Choose a file to compare"), activeRoot);
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 4 * 1024 * 1024) {
+            problem(tr("Could not open the comparison file or it exceeds 4 MiB."));
+            return;
+        }
+        bytes = file.readAll();
+        title = base == "saved" ? tr("Last saved") : QFileInfo(path).fileName();
+    }
+    QStringDecoder decode(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+    QString previous = decode(bytes);
+    if (bytes.size() > 4 * 1024 * 1024 || decode.hasError() || previous.contains(QChar::Null)) {
+        problem(tr("Comparison needs a UTF-8 text file up to 4 MiB."));
+        return;
+    }
+    previous.replace("\r\n", "\n");
+    const auto currentText = doc->source->toPlainText();
+    if (previous == currentText) { statusBar()->showMessage(tr("No differences."), 4000); return; }
+    const auto before = previous.split('\n'), after = currentText.split('\n');
+    const int n = int(before.size()), m = int(after.size());
+    if (qint64(n + 1) * (m + 1) > 4'000'000 ||
+        currentText.size() > 4 * 1024 * 1024) {
+        problem(tr("These documents exceed the comparison size limit."));
+        return;
+    }
+
+    const int stride = m + 1;
+    QList<int> lengths((n + 1) * stride, 0);
+    for (int i = n - 1; i >= 0; --i)
+        for (int j = m - 1; j >= 0; --j)
+            lengths[i * stride + j] = before[i] == after[j] ? 1 + lengths[(i + 1) * stride + j + 1]
+                : qMax(lengths[(i + 1) * stride + j], lengths[i * stride + j + 1]);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Compare %1").arg(QFileInfo(doc->path).fileName()));
+    dialog.resize(1024, 650);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *split = new QSplitter(&dialog);
+    auto makeSide = [&](const QString &label) {
+        auto *side = new QWidget(split);
+        auto *column = new QVBoxLayout(side);
+        column->addWidget(new QLabel(label, side));
+        auto *view = new QPlainTextEdit(side);
+        view->setReadOnly(true);
+        view->setFont(codeFont());
+        view->setLineWrapMode(QPlainTextEdit::NoWrap);
+        column->addWidget(view);
+        split->addWidget(side);
+        return view;
+    };
+    auto *left = makeSide(title), *right = makeSide(tr("Current editor"));
+    layout->addWidget(split);
+    QTextCursor oldCursor(left->document()), newCursor(right->document());
+    QList<int> locations;
+    qsizetype row = 0;
+    const bool dark = palette().base().color().lightness() < 128;
+    const auto line = [&](const QString &a, const QString &b, bool changed) {
+        if (row) { oldCursor.insertBlock(); newCursor.insertBlock(); }
+        QTextBlockFormat oldFormat, newFormat;
+        if (changed) {
+            oldFormat.setBackground(QColor(dark ? "#49272c" : "#ffe2e4"));
+            newFormat.setBackground(QColor(dark ? "#204432" : "#ddf5e4"));
+            if (!row || locations.isEmpty() || locations.last() != row - 1)
+                locations.append(int(row));
+        }
+        oldCursor.setBlockFormat(oldFormat);
+        newCursor.setBlockFormat(newFormat);
+        oldCursor.insertText(a);
+        newCursor.insertText(b);
+        ++row;
+    };
+    for (int i = 0, j = 0; i < n || j < m;) {
+        if (i < n && j < m && before[i] == after[j]) { line(before[i++], after[j++], false); continue; }
+        QStringList removed, added;
+        while (i < n || j < m) {
+            if (i < n && j < m && before[i] == after[j]) break;
+            if (i == n || (j < m && lengths[i * stride + j + 1] > lengths[(i + 1) * stride + j]))
+                added.append(after[j++]);
+            else removed.append(before[i++]);
+        }
+        for (qsizetype k = 0; k < qMax(removed.size(), added.size()); ++k)
+            line(removed.value(k), added.value(k), true);
+    }
+    auto *a = left->verticalScrollBar(), *b = right->verticalScrollBar();
+    connect(a, &QScrollBar::valueChanged, b, &QScrollBar::setValue);
+    connect(b, &QScrollBar::valueChanged, a, &QScrollBar::setValue);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto *back = buttons->addButton(tr("Previous Change"), QDialogButtonBox::ActionRole);
+    auto *next = buttons->addButton(tr("Next Change"), QDialogButtonBox::ActionRole);
+    auto *copy = buttons->addButton(tr("Copy Diff"), QDialogButtonBox::ActionRole);
+    connect(copy, &QPushButton::clicked, &dialog, [=] {
+        const auto lines = [](const QString &text, QChar prefix) {
+            QString out;
+            if (text.isEmpty()) return out;
+            auto parts = text.split('\n');
+            if (text.endsWith('\n')) parts.removeLast();
+            for (const auto &part : parts) out += prefix + part + '\n';
+            if (!text.endsWith('\n')) out += "\\ No newline at end of file\n";
+            return out;
+        };
+        const int oldCount = previous.isEmpty() ? 0 : int(before.size()) - int(previous.endsWith('\n'));
+        const int newCount = currentText.isEmpty() ? 0 : int(after.size()) - int(currentText.endsWith('\n'));
+        const auto patch = QString("--- a/document\n+++ b/document\n@@ -%1,%2 +%3,%4 @@\n")
+            .arg(oldCount ? 1 : 0).arg(oldCount).arg(newCount ? 1 : 0).arg(newCount)
+            + lines(previous, '-') + lines(currentText, '+');
+        QApplication::clipboard()->setText(patch);
+    });
+    layout->addWidget(buttons);
+    int selected = -1;
+    const auto jump = [&](int step) {
+        if (locations.isEmpty()) return;
+        selected = qBound(0, selected + step, int(locations.size()) - 1);
+        for (auto *view : {left, right}) {
+            view->setTextCursor(QTextCursor(view->document()->findBlockByNumber(locations.at(selected))));
+            view->centerCursor();
+        }
+    };
+    connect(back, &QPushButton::clicked, &dialog, [&] { jump(-1); });
+    connect(next, &QPushButton::clicked, &dialog, [&] { jump(1); });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     dialog.exec();
 }
