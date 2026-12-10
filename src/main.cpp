@@ -1,5 +1,11 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QToolTip>
+#include <QScrollBar>
+#include <QScreen>
+#include <QListView>
+#include <QStandardItemModel>
 #include <QMap>
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -287,6 +293,26 @@ private:
     QString kind = "Text";
 };
 
+static QString lspText(const QJsonValue &value) {
+    if (value.isString()) return value.toString();
+    if (value.isObject()) return value.toObject().value("value").toString();
+    QStringList parts;
+    for (const auto &part : value.toArray()) {
+        const auto text = lspText(part);
+        if (!text.isEmpty()) parts.append(text);
+    }
+    return parts.join("\n\n");
+}
+
+static QIcon codeIcon(QWidget *widget, int kind, bool completion) {
+    const bool callable = completion ? kind == 2 || kind == 3 || kind == 4
+                                     : kind == 6 || kind == 9 || kind == 12;
+    const bool type = completion ? kind == 7 || kind == 8 || kind == 13 || kind == 22
+                                 : kind == 5 || kind == 10 || kind == 11 || kind == 23;
+    return widget->style()->standardIcon(callable ? QStyle::SP_CommandLink
+        : type ? QStyle::SP_DirIcon : QStyle::SP_FileIcon);
+}
+
 class Editor : public QPlainTextEdit {
 public:
     Editor(const QString &text, QWidget *parent) : QPlainTextEdit(text, parent) {
@@ -297,11 +323,32 @@ public:
         applyIndentSettings();
         gutter.setObjectName("lineNumberGutter");
         connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutter(); });
-        connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &, int) { gutter.update(); });
+        connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &, int) { gutter.update(); if (!minimap.isHidden()) minimap.update(); });
         connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { markLine(); });
         completion.setWidget(this);
         completion.setCaseSensitivity(Qt::CaseInsensitive);
         completion.setModel(&suggestions);
+        completion.setCompletionRole(Qt::UserRole + 1);
+        completion.setMaxVisibleItems(12);
+        completion.popup()->setFont(font);
+        completion.popup()->installEventFilter(this);
+        completionDocs.setAutoFillBackground(true);
+        completionDocs.setTextFormat(Qt::PlainText);
+        completionDocs.setWordWrap(true);
+        completionDocs.setAlignment(Qt::AlignTop | Qt::AlignLeading);
+        completionDocs.setMargin(12);
+        completionDocs.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+        completionDocs.setAttribute(Qt::WA_ShowWithoutActivating);
+        completionDocs.setAttribute(Qt::WA_TransparentForMouseEvents);
+        connect(completion.popup()->selectionModel(), &QItemSelectionModel::currentChanged,
+                this, [this](const QModelIndex &item) { showCompletionDocs(item); });
+        viewport()->setMouseTracking(true);
+        hoverTimer.setSingleShot(true);
+        hoverTimer.setInterval(420);
+        connect(&hoverTimer, &QTimer::timeout, this, [this] {
+            if (hoverToken >= 0 && inspectSymbol && QSettings().value("editor/symbolHover", true).toBool())
+                inspectSymbol(this, hoverToken, false, false);
+        });
         connect(&completion, QOverload<const QString &>::of(&QCompleter::activated), this,
                 [this](const QString &word) {
                     auto cursor = textCursor();
@@ -320,10 +367,12 @@ public:
         markLine();
     }
 
+    ~Editor() override { completion.popup()->removeEventFilter(this); }
+
     void setLanguage(const QString &kind) {
         editorLanguage = kind;
         highlighter->setLanguage(kind);
-        suggestions.setStringList(Syntax::keywords(kind));
+        suggestions.clear();
     }
 
     void adjustZoom(int amount) {
@@ -377,9 +426,20 @@ public:
     void presentCompletions(const QStringList &server = {}) {
         if (!hasFocus() || isReadOnly() || textCursor().hasSelection()) return;
         const auto prefix = completionPrefix();
+        const QSettings options;
         auto words = server;
         if (!prefix.isEmpty()) {
-            words += Syntax::keywords(editorLanguage);
+            if (options.value("editor/keywordCompletion", true).toBool()) words += Syntax::keywords(editorLanguage);
+            if (options.value("editor/wordCompletion", true).toBool()) {
+                static const QRegularExpression identifier(R"([\p{L}_][\p{L}\p{N}_]*)");
+                auto matches = identifier.globalMatch(toPlainText().left(256 * 1024));
+                QSet<QString> matchesForPrefix;
+                while (matches.hasNext() && matchesForPrefix.size() < 250) {
+                    const auto word = matches.next().captured();
+                    if (word.startsWith(prefix, Qt::CaseInsensitive)) matchesForPrefix.insert(word);
+                }
+                words += matchesForPrefix.values();
+            }
             if (workspaceCompletions) words += workspaceCompletions(editorLanguage);
         }
         words.removeDuplicates();
@@ -392,18 +452,49 @@ public:
             }
             words = matched;
         }
-        suggestions.setStringList(words);
+        suggestions.clear();
+        for (const auto &word : words) {
+            const auto item = completionItems.value(word);
+            const auto label = item.value("label").toString().trimmed();
+            const auto detail = item.value("detail").toString().trimmed();
+            auto *row = new QStandardItem(label.isEmpty() ? word : label);
+            if (!detail.isEmpty() && !row->text().contains(detail) && !detail.contains('\n'))
+                row->setText(row->text() + "  ·  " + detail);
+            row->setIcon(codeIcon(this, item.value("kind").toInt(), true));
+            row->setData(word, Qt::UserRole + 1);
+            row->setData((detail + "\n\n" + lspText(item.value("documentation"))).trimmed(), Qt::UserRole + 2);
+            suggestions.appendRow(row);
+        }
         completion.setCompletionPrefix(prefix);
         if (!completion.completionCount()) { completion.popup()->hide(); return; }
         auto rect = cursorRect();
-        rect.setWidth(320);
+        const auto *availableScreen = screen();
+        rect.setWidth(qMin(620, availableScreen ? availableScreen->availableGeometry().width() * 55 / 100 : 620));
+        completion.popup()->setFont(font());
         completion.complete(rect);
-        completion.popup()->setCurrentIndex(completion.completionModel()->index(0, 0));
+        if (options.value("editor/selectFirstCompletion", true).toBool()) {
+            const auto first = completion.completionModel()->index(0, 0);
+            completion.popup()->setCurrentIndex(first);
+            showCompletionDocs(first);
+        }
+    }
+
+    QHash<QString, QJsonObject> completionItems;
+    std::function<void(Editor *, int, bool, bool)> inspectSymbol;
+    void displayHover(int position, const QString &text) {
+        if (hoverToken != position || text.isEmpty() || !viewport()->underMouse() ||
+            completion.popup()->isVisible()) return;
+        QToolTip::showText(viewport()->mapToGlobal(hoverPoint), text.left(2500).toHtmlEscaped()
+            .replace('\n', "<br>"), viewport());
     }
 
     std::function<void(Editor *)> semanticCompletion;
     std::function<QStringList(const QString &)> workspaceCompletions;
 
+    void setMinimapVisible(bool visible) {
+        minimap.setVisible(visible);
+        updateGutter();
+    }
     void refreshSyntax() { highlighter->rehighlight(); markLine(); }
 
     int zoom = 0;
@@ -419,6 +510,34 @@ protected:
             adjustZoom(event->angleDelta().y() > 0 ? 1 : -1);
             event->accept();
         } else QPlainTextEdit::wheelEvent(event);
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == completion.popup() && event->type() == QEvent::Hide) completionDocs.hide();
+        return QPlainTextEdit::eventFilter(object, event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        updateHover(event->position().toPoint(), event->modifiers());
+        QPlainTextEdit::mouseMoveEvent(event);
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        updateHover(event->position().toPoint(), event->modifiers());
+        if (inspectSymbol && hoverToken >= 0 && event->button() == Qt::LeftButton &&
+            event->modifiers().testFlag(Qt::ControlModifier)) {
+            hoverTimer.stop();
+            QToolTip::hideText();
+            inspectSymbol(this, hoverToken, true, event->modifiers().testFlag(Qt::ShiftModifier));
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::mousePressEvent(event);
+    }
+    void leaveEvent(QEvent *event) override {
+        hoverToken = -1;
+        hoverTimer.stop();
+        QToolTip::hideText();
+        viewport()->setCursor(Qt::IBeamCursor);
+        QPlainTextEdit::leaveEvent(event);
     }
 
     void keyPressEvent(QKeyEvent *event) override {
@@ -470,6 +589,7 @@ protected:
         }
         QPlainTextEdit::keyPressEvent(event);
         const auto typed = event->text();
+        completionItems.clear();
         if (typed.isEmpty() || modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::AltModifier)) return;
         completionTimer.stop();
         const auto last = typed.back();
@@ -594,16 +714,104 @@ private:
     private:
         Editor *owner;
     };
+    class Minimap : public QWidget {
+    public:
+        explicit Minimap(Editor *editor) : QWidget(editor), editor(editor) { hide(); }
+    protected:
+        void paintEvent(QPaintEvent *) override {
+            QPainter painter(this);
+            painter.fillRect(rect(), palette().alternateBase());
+            const int count = editor->blockCount();
+            const int rows = qMin(count, qMax(1, height() / 2));
+            painter.setPen(palette().color(QPalette::PlaceholderText));
+            for (int row = 0; row < rows; ++row) {
+                const auto block = editor->document()->findBlockByNumber(int(qint64(row) * count / rows));
+                const auto text = block.text().left(150);
+                const int indent = text.size() - text.trimmed().size();
+                if (text.trimmed().isEmpty()) continue;
+                const int y = row * height() / rows;
+                const int start = qMin(width() - 6, 4 + indent / 2);
+                painter.drawLine(start, y, qMin(width() - 4, start + int(text.trimmed().size()) / 2 + 1), y);
+            }
+            const auto bar = editor->verticalScrollBar();
+            const int extent = qMax(1, bar->maximum() + bar->pageStep());
+            const int top = int(qint64(height()) * bar->value() / extent);
+            auto color = palette().color(QPalette::Highlight);
+            color.setAlpha(75);
+            painter.fillRect(0, top, width(), qMax(3, int(qint64(height()) * bar->pageStep() / extent)), color);
+        }
+        void mousePressEvent(QMouseEvent *event) override { scrollTo(event); }
+        void mouseMoveEvent(QMouseEvent *event) override {
+            if (event->buttons().testFlag(Qt::LeftButton)) scrollTo(event);
+        }
+    private:
+        Editor *editor;
+        void scrollTo(QMouseEvent *event) {
+            auto *bar = editor->verticalScrollBar();
+            bar->setValue(qRound(qBound(0.0, event->position().y() / qMax(1, height()), 1.0) * bar->maximum()));
+        }
+    };
     Gutter gutter{this};
-    QStringListModel suggestions;
+    Minimap minimap{this};
+    QStandardItemModel suggestions;
+    QLabel completionDocs{this};
+    QTimer hoverTimer;
+    QPoint hoverPoint;
+    int hoverToken = -1;
+    void updateHover(const QPoint &point, Qt::KeyboardModifiers modifiers) {
+        hoverPoint = point;
+        auto cursor = cursorForPosition(point);
+        const auto line = cursor.block().text();
+        const auto column = cursor.positionInBlock();
+        auto isIdentifier = [](QChar c) { return c.isLetterOrNumber() || c == '_'; };
+        int start = column;
+        while (start > 0 && isIdentifier(line.at(start - 1))) --start;
+        int position = -1;
+        if ((column < line.size() && isIdentifier(line.at(column))) ||
+            (column > start && qAbs(cursorRect(cursor).x() - point.x()) <= fontMetrics().horizontalAdvance('M')))
+            position = cursor.block().position() + start;
+        viewport()->setCursor(position >= 0 && modifiers.testFlag(Qt::ControlModifier)
+            ? Qt::PointingHandCursor : Qt::IBeamCursor);
+        if (position == hoverToken) return;
+        hoverToken = position;
+        QToolTip::hideText();
+        hoverTimer.stop();
+        if (position >= 0) hoverTimer.start();
+    }
+    void showCompletionDocs(const QModelIndex &index) {
+        if (!completion.popup()->isVisible() || !index.isValid() ||
+            !QSettings().value("editor/completionDocs", true).toBool()) {
+            completionDocs.hide();
+            return;
+        }
+        const auto text = index.data(Qt::UserRole + 2).toString();
+        completionDocs.setText(text.isEmpty() ? tr("No documentation for this suggestion.") : text.left(1800));
+        const auto geometry = completion.popup()->frameGeometry();
+        const auto *display = QGuiApplication::screenAt(geometry.center());
+        if (!display) return;
+        const auto bounds = display->availableGeometry();
+        const int width = qMin(350, qMax(160, bounds.width() - geometry.width() - 16));
+        completionDocs.resize(width, qBound(64, completionDocs.heightForWidth(width), 260));
+        int x = geometry.right() + 6;
+        if (x + width > bounds.right()) x = geometry.left() - width - 6;
+        completionDocs.move(qMax(bounds.left(), x),
+            qMax(bounds.top(), qMin(geometry.top(), bounds.bottom() - completionDocs.height())));
+        completionDocs.show();
+    }
     QCompleter completion;
     Syntax *highlighter;
 
     void updateGutter() {
         const auto width = 14 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
-        if (viewportMargins().left() != width) setViewportMargins(width, 0, 0, 0);
+        const int mapWidth = minimap.isHidden() ? 0 : 86;
+        if (viewportMargins().left() != width || viewportMargins().right() != mapWidth)
+            setViewportMargins(width, 0, mapWidth, 0);
         const auto area = contentsRect();
         gutter.setGeometry(area.left(), area.top(), width, area.height());
+        if (mapWidth) {
+            minimap.setGeometry(viewport()->geometry().right() + 1, area.top(), mapWidth, viewport()->height());
+            minimap.update();
+        }
         gutter.update();
     }
 
@@ -772,6 +980,8 @@ public:
         serverError.clear();
         requestRevision.clear();
         definitionRevision.clear();
+        hoverRevision.clear();
+        fallbackDefinition = {};
         completionRevision.clear();
         signatureRevision.clear();
         wantedCompletion = {};
@@ -808,7 +1018,7 @@ public:
         ++revision;
         if (ready) debounce.start();
     }
-    bool goToDefinition(int line, int column) {
+    bool goToDefinition(int line, int column, bool declaration = false, bool fallback = false) {
         if (!ready || currentUri.isEmpty()) return false;
         if (debounce.isActive()) {
             debounce.stop();
@@ -816,10 +1026,21 @@ public:
         }
         if (definitionRevision.size() >= 64) definitionRevision.clear();
         definitionRevision.insert(++requestId, revision);
-        send("textDocument/definition", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+        if (fallback && !declaration) fallbackDefinition = {requestId, line, column};
+        send(declaration ? "textDocument/declaration" : "textDocument/definition", {{"textDocument", QJsonObject{{"uri", currentUri}}},
             {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
         return true;
     }
+    bool requestHover(int line, int column, quint64 sequence) {
+        if (!ready || currentUri.isEmpty()) return false;
+        if (debounce.isActive()) { debounce.stop(); synchronize(); }
+        if (hoverRevision.size() >= 32) hoverRevision.clear();
+        hoverRevision.insert(++requestId, {revision, sequence});
+        send("textDocument/hover", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
+        return true;
+    }
+    std::function<void(quint64, const QJsonValue &)> hover = [](quint64, const QJsonValue &) {};
     bool requestCompletions(int line, int column, quint64 sequence) {
         if (!running() || currentUri.isEmpty()) return false;
         if (!ready) {
@@ -857,6 +1078,9 @@ private:
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
     int version = 0, requestId = 10, revision = 0;
+    struct Navigation { int id = 0, line = 0, column = 0; };
+    Navigation fallbackDefinition;
+    QHash<int, QPair<int, quint64>> hoverRevision;
     QHash<int, int> requestRevision, definitionRevision;
     QHash<int, QPair<int, quint64>> completionRevision;
     QHash<int, QPair<int, quint64>> signatureRevision;
@@ -950,6 +1174,9 @@ private:
             const auto queued = wantedCompletion;
             wantedCompletion = {};
             if (queued.sequence) requestCompletions(queued.line, queued.column, queued.sequence);
+        } else if (hoverRevision.contains(id.toInt())) {
+            const auto query = hoverRevision.take(id.toInt());
+            if (query.first == revision) hover(query.second, response.value("result").toObject().value("contents"));
         } else if (signatureRevision.contains(id.toInt())) {
             const auto query = signatureRevision.take(id.toInt());
             if (query.first == revision) signature(query.second, response.value("result").toObject());
@@ -960,8 +1187,13 @@ private:
             send("exit", {});
         } else if (definitionRevision.contains(id.toInt())) {
             if (definitionRevision.take(id.toInt()) != revision) return;
-            if (response.contains("error")) status(tr("The language server could not find the definition."));
-            else definition(response.value("result"));
+            const auto result = response.value("result");
+            if (fallbackDefinition.id == id.toInt() && (result.isNull() || result.isUndefined() ||
+                (result.isArray() && result.toArray().isEmpty()))) {
+                const auto target = fallbackDefinition;
+                fallbackDefinition = {};
+                goToDefinition(target.line, target.column, true);
+            } else definition(result);
         } else if (requestRevision.contains(id.toInt()) && requestRevision.take(id.toInt()) == revision) {
             if (response.contains("error")) status(tr("The language server could not return document symbols."));
             else symbols(response.value("result").toArray());
@@ -1001,10 +1233,17 @@ public:
         auto *projectsDock = dock(tr("Projects"), &projectsView, Qt::RightDockWidgetArea);
         projectsDock->setObjectName("Projects");
         symbols.setHeaderLabels({tr("Name"), tr("Kind")});
-        auto *symbolsDock = dock(tr("Code Explorer"), &symbols, Qt::LeftDockWidgetArea);
+        auto *symbolsPanel = new QWidget(this);
+        auto *symbolsLayout = new QVBoxLayout(symbolsPanel);
+        symbolsLayout->setContentsMargins(0, 0, 0, 0);
+        symbolsLayout->addWidget(&symbols);
+        symbolsLayout->addWidget(&symbolFilter);
+        symbolFilter.setPlaceholderText(tr("Filter symbols…"));
+        connect(&symbolFilter, &QLineEdit::textChanged, this, [this] { filterSymbols(); });
+        auto *symbolsDock = dock(tr("Code Explorer"), symbolsPanel, Qt::LeftDockWidgetArea);
         symbolsDock->setObjectName("CodeExplorer");
         connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
-        outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); };
+        outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); filterSymbols(); };
         problems.setHeaderLabels({tr("Severity"), tr("Line"), tr("Message")});
         auto *problemsDock = dock(tr("Problems"), &problems, Qt::BottomDockWidgetArea);
         problemsDock->setObjectName("Problems");
@@ -1018,6 +1257,7 @@ public:
                 completionEditor != current()->source || completionEditor->textCursor().position() != completionPosition) return;
             const auto items = result.isArray() ? result.toArray() : result.toObject().value("items").toArray();
             QStringList values;
+            completionEditor->completionItems.clear();
             static const QRegularExpression identifier(R"(^[\p{L}_][\p{L}\p{N}_]*$)");
             for (const auto &candidate : items) {
                 const auto item = candidate.toObject();
@@ -1025,9 +1265,16 @@ public:
                 auto insertion = item.value("textEdit").toObject().value("newText").toString();
                 if (insertion.isEmpty()) insertion = item.value("insertText").toString();
                 if (insertion.isEmpty()) insertion = item.value("label").toString().trimmed();
-                if (identifier.match(insertion).hasMatch()) values.append(insertion);
+                if (identifier.match(insertion).hasMatch() && !completionEditor->completionItems.contains(insertion)) {
+                    values.append(insertion);
+                    completionEditor->completionItems.insert(insertion, item);
+                }
             }
             completionEditor->presentCompletions(values);
+        };
+        outline.hover = [this](quint64 id, const QJsonValue &contents) {
+            if (id == hoverId && hoverEditor && current() && current()->source == hoverEditor)
+                hoverEditor->displayHover(hoverPosition, lspText(contents));
         };
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
 
@@ -1171,6 +1418,7 @@ public:
         development->addAction(tr("Start language server"), this, [this] { startLanguageServer();  });
         development->addAction(tr("Configure language server command…"), this, [this] { configureServer(); });
         development->addAction(tr("Go to Definition"), QKeySequence("F12"), this, [this] { requestDefinition(); });
+        development->addAction(tr("Go to Declaration"), QKeySequence("Ctrl+F12"), this, [this] { requestDefinition(true); });
         development->addAction(tr("Show Problems"), this, [problemsDock] { problemsDock->show(); });
         development->addAction(tr("Stop language server"), this, [this] {
             outline.stop();
@@ -1381,6 +1629,9 @@ private:
     QCheckBox *caseCheck = nullptr, *wordCheck = nullptr, *regexCheck = nullptr;
     QLabel *searchFeedback = nullptr;
     QTreeWidget symbols, problems;
+    QPointer<Editor> hoverEditor;
+    quint64 hoverId = 0;
+    int hoverPosition = -1;
     quint64 completionId = 0;
     int completionPosition = -1;
     QPointer<Editor> completionEditor;
@@ -1496,6 +1747,56 @@ private:
         cursor.setPosition(start, QTextCursor::KeepAnchor);
         current()->source->setTextCursor(cursor);
     }
+    void quickOpen() {
+        auto root = activeRoot;
+        if (root.isEmpty() && current() && !current()->path.isEmpty()) root = QFileInfo(current()->path).absolutePath();
+        if (root.isEmpty() || QDir(root).isRoot()) {
+            statusBar()->showMessage(tr("Choose a workspace folder for Quick Open."), 5000);
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Quick Open"));
+        dialog.resize(720, 440);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *query = new QLineEdit(&dialog);
+        auto *results = new QListWidget(&dialog);
+        query->setPlaceholderText(tr("Filter workspace files by name or path"));
+        layout->addWidget(query);
+        layout->addWidget(results);
+        const QDir directory(root);
+        QDirIterator entries(root, QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        QStringList files;
+        QTimer populate(&dialog);
+        populate.setInterval(0);
+        const auto addResult = [results, &directory](const QString &relative) {
+            auto *item = new QListWidgetItem(relative, results);
+            item->setData(Qt::UserRole, directory.filePath(relative));
+        };
+        connect(&populate, &QTimer::timeout, &dialog, [&] {
+            for (int i = 0; i < 180 && entries.hasNext() && files.size() < 15000; ++i) {
+                const auto relative = directory.relativeFilePath(entries.next());
+                files.append(relative);
+                if (results->count() < 400 && relative.contains(query->text().trimmed(), Qt::CaseInsensitive))
+                    addResult(relative);
+            }
+            if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
+            if (!entries.hasNext() || files.size() >= 15000) populate.stop();
+        });
+        connect(query, &QLineEdit::textChanged, &dialog, [&] {
+            results->clear();
+            for (const auto &relative : files) {
+                if (results->count() >= 400) break;
+                if (relative.contains(query->text().trimmed(), Qt::CaseInsensitive)) addResult(relative);
+            }
+            if (results->count()) results->setCurrentRow(0);
+        });
+        connect(query, &QLineEdit::returnPressed, &dialog, [&] { if (results->currentItem()) dialog.accept(); });
+        connect(results, &QListWidget::itemActivated, &dialog, [&] { dialog.accept(); });
+        populate.start();
+        query->setFocus();
+        if (dialog.exec() == QDialog::Accepted && results->currentItem())
+            openFile(results->currentItem()->data(Qt::UserRole).toString());
+    }
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu) {
         file->addAction(tr("Save All"), this, [this] {
             for (int i = 0; i < tabs.count(); ++i) {
@@ -1541,8 +1842,17 @@ private:
         });
         if (const auto actions = edit->actions(); !actions.isEmpty() && actions.first()->menu())
             selection->addAction(actions.first());
+        auto *map = view->addAction(tr("Code Minimap"));
+        map->setCheckable(true);
+        map->setChecked(QSettings().value("editor/minimap", false).toBool());
+        connect(map, &QAction::toggled, this, [this](bool enabled) {
+            QSettings().setValue("editor/minimap", enabled);
+            for (int i = 0; i < tabs.count(); ++i)
+                static_cast<Document *>(tabs.widget(i))->source->setMinimapVisible(enabled);
+        });
         auto *go = new QMenu(tr("&Go"), this);
         menuBar()->insertMenu(lsp->menuAction(), go);
+        go->addAction(tr("Quick Open…"), QKeySequence("Ctrl+P"), this, [this] { quickOpen(); });
         go->addAction(tr("Go to Line…"), QKeySequence("Ctrl+G"), this, [this] {
             auto *doc = current();
             if (!doc) return;
@@ -1753,6 +2063,17 @@ private:
         auto *autoCompletion = new QCheckBox(tr("Show suggestions while typing"), &dialog);
         autoCompletion->setChecked(settings.value("editor/automaticCompletion", true).toBool());
         form->addRow(autoCompletion);
+        auto completionOption = [&](const QString &label, const QString &key) {
+            auto *box = new QCheckBox(label, &dialog);
+            box->setChecked(settings.value(key, true).toBool());
+            form->addRow(box);
+            return box;
+        };
+        auto *completionDocs = completionOption(tr("Documentation beside suggestions"), "editor/completionDocs");
+        auto *symbolHover = completionOption(tr("Show information when hovering over symbols"), "editor/symbolHover");
+        auto *selectFirst = completionOption(tr("Select first suggestion automatically"), "editor/selectFirstCompletion");
+        auto *keywordCompletion = completionOption(tr("Suggest language keywords"), "editor/keywordCompletion");
+        auto *wordCompletion = completionOption(tr("Suggest words from the current document"), "editor/wordCompletion");
         auto *completionChars = new QSpinBox(&dialog);
         completionChars->setRange(1, 3);
         completionChars->setValue(settings.value("editor/completionChars", 2).toInt());
@@ -1824,6 +2145,11 @@ private:
         settings.setValue("preferences/uiZoom", uiSize->value());
         settings.setValue("preferences/editorFont", editor);
         settings.setValue("editor/automaticCompletion", autoCompletion->isChecked());
+        settings.setValue("editor/completionDocs", completionDocs->isChecked());
+        settings.setValue("editor/symbolHover", symbolHover->isChecked());
+        settings.setValue("editor/selectFirstCompletion", selectFirst->isChecked());
+        settings.setValue("editor/keywordCompletion", keywordCompletion->isChecked());
+        settings.setValue("editor/wordCompletion", wordCompletion->isChecked());
         settings.setValue("editor/completionChars", completionChars->value());
         settings.setValue("editor/indentWidth", indentSize->value());
         settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
@@ -2072,6 +2398,20 @@ private:
         }
         outline.update(doc->path, languageId(doc), doc->source->toPlainText());
     }
+    QLineEdit symbolFilter;
+    void filterSymbols() {
+        const auto filter = symbolFilter.text().trimmed();
+        const auto visit = [&](auto &&self, QTreeWidgetItem *item) -> bool {
+            bool childMatches = false;
+            for (int i = 0; i < item->childCount(); ++i) childMatches |= self(self, item->child(i));
+            const bool visible = childMatches || item->text(0).contains(filter, Qt::CaseInsensitive) ||
+                item->text(1).contains(filter, Qt::CaseInsensitive);
+            item->setHidden(!visible);
+            if (!filter.isEmpty() && childMatches) item->setExpanded(true);
+            return visible;
+        };
+        for (int i = 0; i < symbols.topLevelItemCount(); ++i) visit(visit, symbols.topLevelItem(i));
+    }
     void addSymbols(const QJsonArray &values, QTreeWidgetItem *parent = nullptr, int depth = 0) {
         if (depth > 48) return;
         for (const auto &value : values) {
@@ -2099,6 +2439,8 @@ private:
             if (range.isEmpty()) range = location.value("range").toObject();
             const auto position = range.value("start").toObject();
             auto *item = new QTreeWidgetItem(QStringList{name, label});
+            item->setIcon(0, codeIcon(&symbols, kind, false));
+            item->setToolTip(0, definition.value("detail").toString());
             if (parent) parent->addChild(item); else symbols.addTopLevelItem(item);
             item->setData(0, Qt::UserRole, position.value("line").toInt(-1));
             item->setData(0, Qt::UserRole + 1, position.value("character").toInt());
@@ -2124,7 +2466,7 @@ private:
             item->setToolTip(2, message);
         }
     }
-    void requestDefinition() {
+    void requestDefinition(bool declaration = false) {
         const auto *doc = current();
         if (!doc || serverKey(doc).isEmpty()) {
             statusBar()->showMessage(tr("F12 works in saved C, C++, Python and Perl source files."), 8000);
@@ -2141,7 +2483,7 @@ private:
             return;
         }
         const auto cursor = doc->source->textCursor();
-        if (!outline.goToDefinition(cursor.blockNumber(), cursor.positionInBlock()))
+        if (!outline.goToDefinition(cursor.blockNumber(), cursor.positionInBlock(), declaration, true))
             statusBar()->showMessage(tr("Start the language server before going to a definition."), 5000);
     }
     void displayDefinition(const QJsonValue &result) {
@@ -2152,7 +2494,11 @@ private:
             const auto uri = QUrl(target.value(link ? "targetUri" : "uri").toString());
             if (!uri.isLocalFile() || !QFileInfo(uri.toLocalFile()).isFile()) continue;
             const auto start = target.value(link ? "targetSelectionRange" : "range").toObject().value("start").toObject();
+            const bool cppHeader = current() && current()->language == "C/C++" &&
+                QFileInfo(uri.toLocalFile()).suffix().isEmpty();
             openFile(uri.toLocalFile());
+            if (cppHeader && current() && current()->path == QFileInfo(uri.toLocalFile()).canonicalFilePath())
+                selectSyntax("C/C++");
             if (current() && current()->path == QFileInfo(uri.toLocalFile()).canonicalFilePath())
                 navigatePosition(start.value("line").toInt(-1), start.value("character").toInt());
             return;
@@ -2248,9 +2594,24 @@ private:
     void addDocument(const QString &path, const QString &text) {
         auto *doc = new Document(path, text);
         doc->source->applyFont(codeFont());
+        doc->source->setMinimapVisible(QSettings().value("editor/minimap", false).toBool());
         doc->source->workspaceCompletions = [this](const QString &language) {
             const auto found = projectSymbols.constFind(language);
             return found == projectSymbols.cend() ? QStringList() : found.value().values();
+        };
+        doc->source->inspectSymbol = [this, doc](Editor *editor, int position, bool jump, bool declaration) {
+            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+            QTextCursor target(editor->document());
+            target.setPosition(position);
+            if (jump) {
+                if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer();
+                if (!outline.goToDefinition(target.blockNumber(), target.positionInBlock(), declaration, true))
+                    statusBar()->showMessage(tr("Language server is starting. Try again when it is ready."), 5000);
+            } else if (outlineKind == serverKey(doc)) {
+                hoverEditor = editor;
+                hoverPosition = position;
+                outline.requestHover(target.blockNumber(), target.positionInBlock(), ++hoverId);
+            }
         };
         doc->source->semanticCompletion = [this, doc](Editor *editor) {
             if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
