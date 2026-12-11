@@ -204,7 +204,7 @@ bool Window::save(Document *doc, bool as) {
                 conflict.exec();
                 if (conflict.clickedButton() == compare && disk.size() <= 4 * 1024 * 1024 && disk.seek(0)) {
                     QStringDecoder decode(QStringDecoder::Utf8);
-                    auto diskText = decode(disk.readAll());
+                    QString diskText = decode(disk.readAll());
                     if (!decode.hasError() && !diskText.contains(QChar::Null)) {
                         diskText.replace("\r\n", "\n");
                         showComparison(doc, diskText, tr("File on Disk"), true);
