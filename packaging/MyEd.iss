@@ -12,13 +12,14 @@ OutputDir=..\dist
 OutputBaseFilename=MyEd-Native-{#MyEdVersion}-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
+SetupIconFile=myed.ico
 UninstallDisplayIcon={app}\bin\MyEd.exe
 
 [Files]
 Source: "..\stage\*"; DestDir: "{app}"; Excludes: "MyEdVersion.iss"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\MyEd Native"; Filename: "{app}\bin\MyEd.exe"
+Name: "{autoprograms}\MyEd Native"; Filename: "{app}\bin\MyEd.exe"; IconFilename: "{app}\bin\MyEd.exe"; IconIndex: 0
 
 [Run]
 Filename: "{app}\bin\MyEd.exe"; Description: "Launch MyEd Native"; Flags: nowait postinstall skipifsilent
