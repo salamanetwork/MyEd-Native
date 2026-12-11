@@ -41,6 +41,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     QTabWidget tabs;
@@ -161,6 +162,8 @@ private:
     void openFile(const QString &path, bool report = true);
     bool save(Document *doc, bool as = false);
     bool confirm(Document *doc);
-    void closeTab(int index);
+    bool confirmDocuments(const QList<Document *> &documents);
+    void closeTabs(bool keepCurrent);
+    void closeTab(int index, bool confirmChanges = true);
     void setMode(bool source, bool preview);
 };

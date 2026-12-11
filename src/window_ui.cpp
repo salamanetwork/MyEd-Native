@@ -232,6 +232,22 @@ Window::Window() : outline(this) {
             const auto path = QFileDialog::getOpenFileName(this, tr("Open Workspace"), {}, tr("MyEd Workspace (*.edw)"));
             if (!path.isEmpty()) loadWorkspace(path);
         });
+        work->addAction(tr("Open Project or Workspace in New Window…"), this, [this] {
+            const auto path = QFileDialog::getOpenFileName(this, tr("Open in New Window"), activeRoot,
+                tr("MyEd projects and workspaces (*.edx *.edw)"));
+            if (path.isEmpty()) return;
+            auto next = std::make_unique<Window>();
+            next->setAttribute(Qt::WA_DeleteOnClose);
+            if (QFileInfo(path).suffix().compare("edw", Qt::CaseInsensitive) == 0) {
+                if (!next->loadWorkspace(path, false)) { problem(tr("Could not open the workspace.")); return; }
+            } else {
+                const auto project = readProject(path);
+                if (project.root.isEmpty()) { problem(tr("Could not open the project.")); return; }
+                next->setProjects({project}, 0);
+            }
+            next->show();
+            next.release();
+        });
         closeWorkspaceAction = work->addAction(tr("Close Workspace"), this, [this] { closeWorkspace(); });
         work->addAction(tr("Open Project…"), this, [this] {
             const auto path = QFileDialog::getOpenFileName(this, tr("Open Project"), {}, tr("MyEd Project (*.edx)"));
@@ -694,23 +710,8 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             if (pinned) tabs.tabBar()->moveTab(tabs.currentIndex(), 0);
             label(current());
         });
-        file->addAction(tr("Close Other Tabs"), this, [this] {
-            const auto *keep = current();
-            for (int i = tabs.count() - 1; i >= 0; --i) {
-                if (tabs.widget(i) == keep || tabs.widget(i)->property("myedPinnedTab").toBool()) continue;
-                const int count = tabs.count();
-                closeTab(i);
-                if (tabs.count() == count) break;
-            }
-        });
-        file->addAction(tr("Close All Tabs"), this, [this] {
-            for (int i = tabs.count() - 1; i >= 0; --i) {
-                if (tabs.widget(i)->property("myedPinnedTab").toBool()) continue;
-                const int count = tabs.count();
-                closeTab(i);
-                if (tabs.count() == count) break;
-            }
-        });
+        file->addAction(tr("Close Other Tabs"), this, [this] { closeTabs(true); });
+        file->addAction(tr("Close All Tabs"), this, [this] { closeTabs(false); });
         file->addAction(tr("Quit"), QKeySequence::Quit, this, &QWidget::close);
         edit->addAction(tr("Find / Replace in Workspace…"), QKeySequence("Ctrl+Shift+F"),
         this, [this] { showProjectSearch(); });

@@ -1,6 +1,10 @@
 #include "window.hpp"
 
 #include <QDialog>
+#include <QListWidget>
+#include <QDropEvent>
+#include <QDragEnterEvent>
+#include <QMimeData>
 #include <QCryptographicHash>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -42,6 +46,15 @@ void Window::syncConsole() {
 
 void Window::addDocument(const QString &path, const QString &text) {
         auto *doc = new Document(path, text);
+        const auto watchDrops = [this](QPlainTextEdit *editor) {
+            editor->viewport()->setAcceptDrops(true);
+            editor->viewport()->installEventFilter(this);
+        };
+        watchDrops(doc->source);
+        doc->configureSplit = [watchDrops](QPlainTextEdit *editor) {
+            editor->viewport()->setProperty("myedSplitDrop", true);
+            watchDrops(editor);
+        };
         doc->recoveryTimer.setSingleShot(true);
         doc->recoveryTimer.setInterval(1000);
         connect(&doc->recoveryTimer, &QTimer::timeout, doc, [this, doc] { checkpoint(doc); });
@@ -114,6 +127,36 @@ void Window::addDocument(const QString &path, const QString &text) {
         label(doc);
         doc->source->setFocus();
     }
+
+bool Window::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove &&
+        event->type() != QEvent::Drop) return QMainWindow::eventFilter(watched, event);
+    auto *drop = static_cast<QDropEvent *>(event);
+    if (!drop->mimeData()->hasUrls()) return QMainWindow::eventFilter(watched, event);
+    QStringList paths;
+    for (const auto &url : drop->mimeData()->urls()) {
+        if (!url.isLocalFile() || paths.size() >= 50) continue;
+        const QFileInfo file(url.toLocalFile());
+        if (file.isFile()) paths.append(file.canonicalFilePath());
+    }
+    if (paths.isEmpty()) return QMainWindow::eventFilter(watched, event);
+    drop->setDropAction(Qt::CopyAction);
+    drop->accept();
+    if (event->type() != QEvent::Drop) return true;
+    const bool secondary = watched->property("myedSplitDrop").toBool();
+    const QPointer<Document> original = current();
+    const auto orientation = original && original->codeSplitState().value("orientation").toInt() == Qt::Vertical
+        ? Qt::Vertical : Qt::Horizontal;
+    // Defer edits so replacing a split cannot destroy the widget processing the drop.
+    QTimer::singleShot(0, this, [this, paths, secondary, original, orientation] {
+        for (const auto &path : paths) openFile(path);
+        if (!secondary || !original || paths.size() != 1 || !current() || current()->path != paths.first()) return;
+        auto *target = current();
+        tabs.setCurrentWidget(original.data());
+        original->splitCode(orientation, target);
+    });
+    return true;
+}
 
 void Window::updateEditorStatus() {
         const auto *doc = current();
@@ -269,9 +312,47 @@ bool Window::confirm(Document *doc) {
         }
 }
 
-void Window::closeTab(int index) {
+bool Window::confirmDocuments(const QList<Document *> &documents) {
+    QList<Document *> dirty;
+    for (auto *doc : documents) if (doc->isDirty()) dirty.append(doc);
+    if (dirty.size() == 1) return confirm(dirty.first());
+    if (dirty.isEmpty()) return true;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Review Unsaved Documents"));
+    dialog.resize(600, 360);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(tr("Checked files will be saved. Changes in unchecked files will be discarded."), &dialog));
+    auto *files = new QListWidget(&dialog);
+    for (auto *doc : dirty) {
+        auto *entry = new QListWidgetItem(doc->path.isEmpty() ? tabs.tabText(tabs.indexOf(doc)) : doc->path, files);
+        entry->setCheckState(Qt::Checked);
+    }
+    layout->addWidget(files);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    buttons->addButton(tr("Continue Closing"), QDialogButtonBox::AcceptRole);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return false;
+    for (int i = 0; i < dirty.size(); ++i)
+        if (files->item(i)->checkState() == Qt::Checked && dirty.at(i)->isDirty() && !save(dirty.at(i))) return false;
+    return true;
+}
+
+void Window::closeTabs(bool keepCurrent) {
+    QList<Document *> documents;
+    for (int i = tabs.count() - 1; i >= 0; --i) {
+        auto *doc = static_cast<Document *>(tabs.widget(i));
+        if ((keepCurrent && doc == current()) || doc->property("myedPinnedTab").toBool()) continue;
+        documents.append(doc);
+    }
+    if (!confirmDocuments(documents)) return;
+    for (auto *doc : documents) closeTab(tabs.indexOf(doc), false);
+}
+
+void Window::closeTab(int index, bool confirmChanges) {
         auto *doc = static_cast<Document *>(tabs.widget(index));
-        if (!doc || !confirm(doc)) return;
+        if (!doc || (confirmChanges && !confirm(doc))) return;
         if (!doc->path.isEmpty()) {
             if (closedTabs.size() == 30) closedTabs.removeFirst();
             closedTabs.append({doc->path, doc->source->textCursor().position()});

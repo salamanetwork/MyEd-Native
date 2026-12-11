@@ -227,8 +227,9 @@ QVariantMap Window::captureEditors() const {
 }
 
 void Window::closeEvent(QCloseEvent *event) {
-        for (int i = 0; i < tabs.count(); ++i)
-            if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
+        QList<Document *> documents;
+        for (int i = 0; i < tabs.count(); ++i) documents.append(static_cast<Document *>(tabs.widget(i)));
+        if (!confirmDocuments(documents)) { event->ignore(); return; }
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
         settings.setValue("dockStateSidebars", saveState(1));

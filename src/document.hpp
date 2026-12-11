@@ -91,6 +91,7 @@ public:
             second->setTabStopDistance(target->source->tabStopDistance());
             second->setTextCursor(target->source->textCursor());
             editors->addWidget(second);
+            if (configureSplit) configureSplit(second);
         }
         editors->setSizes({1, 1});
         second->setFocus();
@@ -146,6 +147,7 @@ public:
     }
     bool lastDirty = false;
     QStringList trail;
+    std::function<void(QPlainTextEdit *)> configureSplit;
     QString language;
     QTimer previewRefresh;
     QString path;
