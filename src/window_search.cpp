@@ -90,7 +90,12 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     resultPane->setSizes({450, 260});
     layout->addWidget(resultPane);
     auto *feedback = new QLabel(&dialog);
-    layout->addWidget(feedback);
+    auto *footer = new QHBoxLayout;
+    auto *cancelScan = new QPushButton(tr("Cancel search"), &dialog);
+    cancelScan->hide();
+    footer->addWidget(feedback, 1);
+    footer->addWidget(cancelScan);
+    layout->addLayout(footer);
         const QList<QPair<QString, std::function<void()>>> commands{
             {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
             {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
@@ -98,8 +103,10 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
             {tr("Close Editor Split"), [this] { if (current()) current()->closeCodeSplit(); }},
             {tr("Compare with Last Saved"), [this] { compareDocument("saved"); }},
             {tr("Compare with Git HEAD"), [this] { compareDocument("head"); }},
+            {tr("Compare with Git Commit"), [this] { compareDocument("commit"); }},
             {tr("Compare with Another File"), [this] { compareDocument("file"); }},
-            {tr("Find in Workspace"), [this] { showProjectSearch(); }},
+            {tr("Find and Replace in Workspace"), [this] { showProjectSearch(); }},
+            {tr("Rename Symbol"), [this] { requestRename(); }},
             {tr("Find in Document"), [this] { showFind(); }},
             {tr("New File"), [this] { newWorkspaceFile(); }},
             {tr("Web Search"), [this] { webSearch(); }},
@@ -181,6 +188,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         iterator.reset();
         results->clear();
         feedback->clear();
+        cancelScan->hide();
         filter = query->text().trimmed();
         if (filter.startsWith('>') || (palette && filter.isEmpty())) {
             const auto commandFilter = filter.mid(1).trimmed();
@@ -212,6 +220,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         iterator = std::make_unique<QDirIterator>(root, QDir::Files | QDir::Readable | QDir::NoSymLinks,
                                                   QDirIterator::Subdirectories);
         feedback->setText(tr("Searching workspace…"));
+        cancelScan->show();
         scan.start(0);
     };
     connect(&scan, &QTimer::timeout, &dialog, [&] {
@@ -236,8 +245,16 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         const bool more = iterator->hasNext();
         if (!more || examined >= fileLimit || results->count() >= resultLimit) {
             scan.stop();
+            cancelScan->hide();
             feedback->setText(more || contentResults >= contentLimit ? tr("Result limit reached.") : QString());
         }
+    });
+    connect(cancelScan, &QPushButton::clicked, &dialog, [&] {
+        scan.stop();
+        debounce.stop();
+        iterator.reset();
+        cancelScan->hide();
+        feedback->setText(tr("Search canceled. Partial results are shown."));
     });
     connect(&debounce, &QTimer::timeout, &dialog, refresh);
     connect(query, &QLineEdit::textChanged, &dialog, [&] {
@@ -578,20 +595,37 @@ void Window::compareDocument(const QString &base) {
 
     QByteArray bytes;
     QString title;
-    if (base == "head") {
+    if (base == "head" || base == "commit") {
         const auto git = QStandardPaths::findExecutable("git");
         if (git.isEmpty()) { problem(tr("Git executable was not found.")); return; }
         const QFileInfo file(doc->path);
+        QString revision = "HEAD";
+        if (base == "commit") {
+            bool accepted = false;
+            revision = QInputDialog::getText(this, tr("Compare with Git Commit"),
+                tr("Commit hash, branch, or tag"), QLineEdit::Normal, {}, &accepted).trimmed();
+            if (!accepted || revision.isEmpty()) return;
+
+            QProcess resolve;
+            resolve.setWorkingDirectory(file.absolutePath());
+            resolve.start(git, {"rev-parse", "--verify", "--end-of-options", revision + "^{commit}"});
+            if (!resolve.waitForFinished(2000) || resolve.exitCode() != 0 ||
+                resolve.exitStatus() != QProcess::NormalExit) {
+                problem(tr("Git could not resolve that revision to a commit."));
+                return;
+            }
+            revision = QString::fromLatin1(resolve.readAllStandardOutput().trimmed());
+        }
         QProcess process;
         process.setWorkingDirectory(file.absolutePath());
-        process.start(git, {"show", "HEAD:./" + file.fileName()});
+        process.start(git, {"show", revision + ":./" + file.fileName(), "--"});
         if (!process.waitForFinished(2000) || process.exitCode() != 0 ||
             process.exitStatus() != QProcess::NormalExit) {
-            problem(tr("Could not read this file from Git HEAD. Check that it is tracked and committed."));
+            problem(tr("Could not read this file at the selected Git revision."));
             return;
         }
         bytes = process.readAllStandardOutput();
-        title = tr("Git HEAD");
+        title = revision == "HEAD" ? tr("Git HEAD") : tr("Git commit %1").arg(revision.left(12));
     } else {
         const auto path = base == "saved" ? doc->path
             : QFileDialog::getOpenFileName(this, tr("Choose a file to compare"), activeRoot);

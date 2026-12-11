@@ -91,6 +91,8 @@ private:
     void transformSelection(const std::function<QString(QString)> &transform);
     void showGit();
     void findReferences();
+    void requestRename();
+    void previewRename(const QJsonObject &response);
     void showReferences(const QJsonArray &locations);
     void checkpoint(Document *doc);
     void recoverDocuments();

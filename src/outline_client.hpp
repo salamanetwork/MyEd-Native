@@ -152,6 +152,16 @@ public:
         return true;
     }
     std::function<void(const QJsonArray &)> references = [](const QJsonArray &) {};
+    bool requestRename(int line, int column, const QString &name) {
+        if (!ready || currentUri.isEmpty()) return false;
+        if (debounce.isActive()) synchronize(false);
+        renameId = ++requestId;
+        renameRevision = revision;
+        send("textDocument/rename", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}}, {"newName", name}}, renameId);
+        return true;
+    }
+    std::function<void(const QJsonObject &)> rename = [](const QJsonObject &) {};
     bool requestHover(int line, int column, quint64 sequence) {
         if (!ready || currentUri.isEmpty()) return false;
         if (debounce.isActive()) synchronize(false);
@@ -169,7 +179,9 @@ public:
             return true;
         }
         if (debounce.isActive()) synchronize(false);
-        if (completionRevision.size() >= 64) completionRevision.clear();
+        for (const auto obsolete : completionRevision.keys())
+            send("$/cancelRequest", {{"id", obsolete}});
+        completionRevision.clear();
         completionRevision.insert(++requestId, {revision, sequence});
         send("textDocument/completion", {{"textDocument", QJsonObject{{"uri", currentUri}}},
             {"position", QJsonObject{{"line", line}, {"character", column}}},
@@ -200,6 +212,7 @@ private:
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
     int referencesId = -1, referencesRevision = -1;
+    int renameId = -1, renameRevision = -1;
     int version = 0, requestId = 10, revision = 0;
     struct Navigation { int id = 0, line = 0, column = 0; };
     Navigation fallbackDefinition;
@@ -305,6 +318,9 @@ private:
         } else if (id.isDouble() && id.toInt() == referencesId) {
             referencesId = -1;
             if (referencesRevision == revision) references(response.value("result").toArray());
+        } else if (id.isDouble() && id.toInt() == renameId) {
+            renameId = -1;
+            if (renameRevision == revision) rename(response);
         } else if (hoverRevision.contains(id.toInt())) {
             const auto query = hoverRevision.take(id.toInt());
             if (query.first == revision) hover(query.second, response.value("result").toObject().value("contents"));

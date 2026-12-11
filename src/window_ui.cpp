@@ -95,6 +95,7 @@ Window::Window() : outline(this) {
         connect(&problems, &QTreeWidget::itemActivated, this,
                 [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
+        outline.rename = [this](const QJsonObject &response) { previewRename(response); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.completions = [this](quint64 id, const QJsonValue &result) {
             if (id != completionId || !completionEditor || completionGeneration != completionEditor->completionGeneration || !current() ||
@@ -294,6 +295,7 @@ Window::Window() : outline(this) {
         });
         tools->addAction(tr("Stop Task Command"), this, [this] { console.stop(); });
         tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
+        development->addAction(tr("Rename Symbol…"), QKeySequence(Qt::Key_F2), this, [this] { requestRename(); });
         development->addAction(tr("Find References"), QKeySequence("Shift+F12"), this, [this] { findReferences(); });
         outline.references = [this](const QJsonArray &locations) { showReferences(locations); };
         addEditorMenus(file, edit, view, development, tools);
@@ -481,6 +483,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     auto *compare = file->addMenu(tr("Compare"));
     compare->addAction(tr("With last saved"), this, [this] { compareDocument("saved"); });
     compare->addAction(tr("With Git HEAD"), this, [this] { compareDocument("head"); });
+    compare->addAction(tr("With Git commit…"), this, [this] { compareDocument("commit"); });
     compare->addAction(tr("With another file…"), this, [this] { compareDocument("file"); });
     file->addAction(tr("New Workspace File…"), this, [this] { newWorkspaceFile(); });
     auto *palette = new QAction(tr("Command Palette…"), this);

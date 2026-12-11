@@ -168,6 +168,7 @@ void Window::preferences() {
         auto *braceIndent = option(tr("Indent inside brace blocks and dedent on closing brace"), "editor/braceIndent", true);
         form = appearance;
         auto *restoreBeforeShow = option(tr("Restore layout before showing the window"), "startup/layoutBeforeShow", true);
+        auto *restoreEditors = option(tr("Restore open editors on startup"), "startup/restoreEditors", true);
         form = editorPage;
         auto *braceStyle = new QComboBox(&dialog);
         braceStyle->addItem(tr("Same line (K&R / Java)"), "asTyped");
@@ -282,6 +283,7 @@ void Window::preferences() {
         settings.setValue("editor/braceIndent", braceIndent->isChecked());
         settings.setValue("editor/braceStyle", braceStyle->currentData());
         settings.setValue("startup/layoutBeforeShow", restoreBeforeShow->isChecked());
+        settings.setValue("startup/restoreEditors", restoreEditors->isChecked());
         settings.setValue("editor/autoIndent", indentAuto->isChecked());
         settings.setValue("editor/pythonBlankDedent", indentDedent->isChecked());
         settings.setValue("terminal/font", terminalFont);

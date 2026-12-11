@@ -1,5 +1,13 @@
 #include "window.hpp"
 
+#include <algorithm>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QPushButton>
+#include <QStringConverter>
+#include <QTextBlock>
+#include <QVBoxLayout>
 #include <QDockWidget>
 #include <functional>
 #include <memory>
@@ -288,4 +296,143 @@ void Window::showReferences(const QJsonArray &locations) {
     });
     panel->show();
     panel->raise();
+}
+
+void Window::requestRename() {
+    auto *doc = current();
+    if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+    if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer(false);
+    auto cursor = doc->source->textCursor();
+    bool accepted = false;
+    const auto name = QInputDialog::getText(this, tr("Rename Symbol"), tr("New identifier"),
+        QLineEdit::Normal, {}, &accepted).trimmed();
+    if (!accepted || name.isEmpty()) return;
+    if (!outline.requestRename(cursor.blockNumber(), cursor.positionInBlock(), name))
+        statusBar()->showMessage(tr("The language server is still starting."), 5000);
+}
+
+void Window::previewRename(const QJsonObject &response) {
+    const auto error = response.value("error").toObject().value("message").toString();
+    if (!error.isEmpty()) { problem(error); return; }
+    const auto result = response.value("result").toObject();
+    auto changes = result.value("changes").toObject();
+    for (const auto &entry : result.value("documentChanges").toArray()) {
+        const auto change = entry.toObject();
+        const auto uri = change.value("textDocument").toObject().value("uri").toString();
+        if (uri.isEmpty() || changes.contains(uri)) {
+            problem(tr("This rename includes unsupported file operations."));
+            return;
+        }
+        changes.insert(uri, change.value("edits"));
+    }
+    if (changes.isEmpty()) {
+        statusBar()->showMessage(tr("The language server returned no rename edits."), 5000);
+        return;
+    }
+
+    struct Edit { int start, end; QString replacement; };
+    struct PlannedFile { QString path, original; QList<Edit> edits; };
+    QList<PlannedFile> plan;
+    QStringList preview;
+    const auto findOpen = [this](const QString &path) -> Document * {
+        for (int i = 0; i < tabs.count(); ++i) {
+            auto *doc = static_cast<Document *>(tabs.widget(i));
+            if (doc->path == path) return doc;
+        }
+        return nullptr;
+    };
+    for (auto file = changes.cbegin(); file != changes.cend(); ++file) {
+        const auto url = QUrl(file.key());
+        const auto path = QFileInfo(url.toLocalFile()).canonicalFilePath();
+        if (!url.isLocalFile() || path.isEmpty() || !file.value().isArray()) {
+            problem(tr("Rename targets an unavailable file."));
+            return;
+        }
+        const auto *open = findOpen(path);
+        QString text;
+        if (open) {
+            text = open->source->toPlainText();
+        } else {
+            QFile input(path);
+            if (!input.open(QIODevice::ReadOnly) || input.size() > 4 * 1024 * 1024) {
+                problem(tr("Could not read rename target %1.").arg(path));
+                return;
+            }
+            QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+            text = decoder(input.readAll());
+            if (decoder.hasError() || text.contains(QChar::Null)) {
+                problem(tr("Rename requires UTF-8 text files."));
+                return;
+            }
+            text.replace("\r\n", "\n");
+        }
+        QTextDocument positions;
+        positions.setPlainText(text);
+        const auto offset = [&](const QJsonObject &position) {
+            const auto block = positions.findBlockByNumber(position.value("line").toInt(-1));
+            const auto column = position.value("character").toInt(-1);
+            return block.isValid() && column >= 0 && column < block.length() ? block.position() + column : -1;
+        };
+        PlannedFile target{path, text, {}};
+        for (const auto &value : file.value().toArray()) {
+            const auto edit = value.toObject();
+            const auto range = edit.value("range").toObject();
+            const int start = offset(range.value("start").toObject());
+            const int end = offset(range.value("end").toObject());
+            if (start < 0 || end < start || !edit.value("newText").isString()) {
+                problem(tr("The language server supplied an invalid rename range."));
+                return;
+            }
+            const auto replacement = edit.value("newText").toString();
+            target.edits.append(Edit{start, end, replacement});
+            const auto line = positions.findBlock(start).blockNumber() + 1;
+            preview.append(tr("%1 · line %2\n  %3 → %4")
+                .arg(path).arg(line).arg(text.mid(start, end - start), replacement));
+        }
+        std::sort(target.edits.begin(), target.edits.end(), [](const Edit &a, const Edit &b) {
+            return a.start > b.start;
+        });
+        for (qsizetype i = 1; i < target.edits.size(); ++i) {
+            if (target.edits.at(i).end > target.edits.at(i - 1).start) {
+                problem(tr("The language server supplied overlapping rename ranges."));
+                return;
+            }
+        }
+        plan.append(std::move(target));
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Preview Rename"));
+    dialog.resize(800, 480);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *summary = new QPlainTextEdit(preview.join("\n\n"), &dialog);
+    summary->setReadOnly(true);
+    layout->addWidget(summary);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *apply = buttons->addButton(tr("Apply in Editors"), QDialogButtonBox::AcceptRole);
+    apply->setEnabled(!preview.isEmpty());
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    for (const auto &target : plan) {
+        if (!findOpen(target.path)) openFile(target.path, false);
+        const auto *doc = findOpen(target.path);
+        if (!doc || doc->source->isReadOnly() || doc->source->toPlainText() != target.original) {
+            problem(tr("Rename canceled because a target changed or is read-only."));
+            return;
+        }
+    }
+    for (const auto &target : plan) {
+        auto cursor = findOpen(target.path)->source->textCursor();
+        cursor.beginEditBlock();
+        for (const auto &edit : target.edits) {
+            cursor.setPosition(edit.start);
+            cursor.setPosition(edit.end, QTextCursor::KeepAnchor);
+            cursor.insertText(edit.replacement);
+        }
+        cursor.endEditBlock();
+    }
+    statusBar()->showMessage(tr("Rename applied in open editors. Save the files to write the changes."), 7000);
 }

@@ -44,14 +44,33 @@ void Window::restoreSession() {
             }
             if (!restored.isEmpty()) setProjects(restored, 0);
         }
+        const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
+        if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
         updateContext();
-        const auto splits = settings.value("editorSplits").toMap();
-        for (const auto &file : settings.value("files").toStringList())
+        if (!settings.value("startup/restoreEditors", true).toBool()) {
+            recoverDocuments();
+            return;
+        }
+        const auto sessionKey = QStringLiteral("editorSessions/%1")
+            .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
+        const auto session = settings.value(sessionKey).toMap();
+        const auto editorSetting = [&](const QString &key) {
+            return session.isEmpty() ? settings.value(key) : session.value(key);
+        };
+        const auto splits = editorSetting("editorSplits").toMap();
+        const auto positions = editorSetting("editorPositions").toMap();
+        for (const auto &file : editorSetting("files").toStringList())
             if (QFileInfo(file).isFile()) openFile(file, false);
         QHash<QString, Document *> documents;
         for (int i = 0; i < tabs.count(); ++i) {
             auto *doc = static_cast<Document *>(tabs.widget(i));
             documents.insert(doc->path, doc);
+            if (positions.contains(doc->path)) {
+                auto caret = doc->source->textCursor();
+                caret.setPosition(qBound(0, positions.value(doc->path).toInt(),
+                    doc->source->document()->characterCount() - 1));
+                doc->source->setTextCursor(caret);
+            }
         }
         for (auto *doc : documents) {
             const auto state = splits.value(doc->path).toMap();
@@ -59,7 +78,8 @@ void Window::restoreSession() {
             auto *peer = peerFile.isEmpty() ? nullptr : documents.value(peerFile);
             if (peerFile.isEmpty() || peer) doc->restoreCodeSplit(state, peer);
         }
-        const int index = settings.value("activeTab", 0).toInt();
+        pinnedSplit = documents.value(editorSetting("pinnedSplitFile").toString());
+        const int index = editorSetting("activeTab").toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
         recoverDocuments();
     }
@@ -138,6 +158,7 @@ void Window::closeEvent(QCloseEvent *event) {
         settings.setValue("workspace", workspace);
         QStringList savedPaths;
         QVariantMap splits;
+        QVariantMap positions;
         QStringList projectPaths;
         for (const auto &project : projects) projectPaths.append(project.file);
         int selected = 0;
@@ -146,6 +167,7 @@ void Window::closeEvent(QCloseEvent *event) {
             if (doc->path.isEmpty()) continue;
             if (i == tabs.currentIndex()) selected = savedPaths.size();
             savedPaths.append(doc->path);
+            positions.insert(doc->path, doc->source->textCursor().position());
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
         }
@@ -153,10 +175,13 @@ void Window::closeEvent(QCloseEvent *event) {
             const auto *doc = static_cast<Document *>(tabs.widget(i));
             if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
-        settings.setValue("files", savedPaths);
-        settings.setValue("editorSplits", splits);
+        const auto sessionKey = QStringLiteral("editorSessions/%1")
+            .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
+        settings.setValue(sessionKey, QVariantMap{
+            {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
+            {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()}, {"activeTab", selected}});
         settings.setValue("projects", projectPaths);
-        settings.setValue("activeTab", selected);
+        settings.setValue("activeProjectRow", projectsView.currentRow());
         console.stop();
         outline.stop();
         terminal.closeAll();
