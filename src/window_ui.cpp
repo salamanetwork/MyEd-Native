@@ -5,6 +5,7 @@
 #include <QCursor>
 #include <QScreen>
 #include <QStylePainter>
+#include <QPainter>
 #include <QStyleOptionToolButton>
 #include <QDrag>
 #include <QDragEnterEvent>
@@ -55,17 +56,65 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+QIcon myEdFileIcon(const QString &path) {
+    const auto ext = QFileInfo(path).suffix().toLower();
+    if (ext.isEmpty()) return {};
+    const auto language = Document::detect(path);
+    if (language == "Text" && ext != "txt") return {};
+    static QHash<QString, QIcon> icons;
+    if (const auto found = icons.constFind(ext); found != icons.cend()) return found.value();
+
+    const auto label = ext == "edw" ? QStringLiteral("WS") : ext == "edx" ? QStringLiteral("PR") : ext.toUpper().left(4);
+    const auto color = language == "C/C++" ? QColor("#355b9b")
+        : language == "PHP" || language == "Perl" ? QColor("#69479b")
+        : language == "Python" ? QColor("#9d6023")
+        : ext == "edw" || ext == "edx" ? QColor("#21746a") : QColor("#54627a");
+    QIcon icon;
+    for (int size : {16, 24, 32, 48, 64}) {
+        QPixmap pixmap(size, size);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawRoundedRect(QRectF(1, 1, size - 2, size - 2), size / 6.0, size / 6.0);
+        auto font = painter.font();
+        font.setBold(true);
+        font.setPixelSize(qMax(6, size * (label.size() > 3 ? 32 : 43) / 100));
+        painter.setFont(font);
+        painter.setPen(Qt::white);
+        painter.drawText(pixmap.rect(), Qt::AlignCenter, label);
+        painter.end();
+        icon.addPixmap(pixmap);
+    }
+    icons.insert(ext, icon);
+    return icon;
+}
+
+QVariant MyEdFileSystemModel::data(const QModelIndex &index, int role) const {
+    if (index.isValid() && index.column() == 0 && role == Qt::DecorationRole && !isDir(index)) {
+        const auto icon = myEdFileIcon(filePath(index));
+        if (!icon.isNull()) return QVariant::fromValue(icon);
+    }
+    return QFileSystemModel::data(index, role);
+}
+
 Window::Window() : outline(this) {
         connect(&indexTimer, &QTimer::timeout, this, [this] { scanWorkspace(); });
         defaultFont = qApp->font();
         defaultPalette = qApp->palette();
         resize(1130, 760);
         setWindowTitle(QStringLiteral("MyEd Native"));
-        setCentralWidget(&tabs);
+        editorWorkspace = new QSplitter(Qt::Horizontal, this);
+        editorWorkspace->setChildrenCollapsible(false);
+        editorWorkspace->addWidget(&tabs);
+        editorWorkspace->setStretchFactor(0, 1);
+        setCentralWidget(editorWorkspace);
         tabs.setTabsClosable(true);
         tabs.setMovable(true);
         connect(&tabs, &QTabWidget::tabCloseRequested, this, [this](int index) { closeTab(index); });
         connect(&tabs, &QTabWidget::currentChanged, this, [this] {
+            scheduleLanguageServer();
             if (pinnedSplit && current() && current() != pinnedSplit && !current()->splitTarget())
                 current()->splitCode(Qt::Horizontal, pinnedSplit);
 
@@ -82,12 +131,32 @@ Window::Window() : outline(this) {
         connect(&tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
             if (!model.isDir(index)) openFile(model.filePath(index));
         });
-        auto *folders = dock(tr("Files"), &tree, Qt::RightDockWidgetArea);
+        auto *folders = dock(tr("File Explorer"), &tree, Qt::RightDockWidgetArea);
         folders->setObjectName("Files");
         folderDock = folders;
-        auto *projectsDock = dock(tr("Projects"), &projectsView, Qt::RightDockWidgetArea);
+        auto *projectsDock = dock(tr("Project Explorer"), &projectsView, Qt::RightDockWidgetArea);
         projectsDock->setObjectName("Projects");
         symbols.setHeaderLabels({tr("Name"), tr("Kind")});
+        auto *workspaceDock = dock(tr("Workspace Explorer"), &workspaceView, Qt::RightDockWidgetArea);
+        workspaceDock->setObjectName("WorkspaceExplorer");
+        connect(&workspaceView, &QListWidget::itemActivated, this, [this](QListWidgetItem *entry) {
+            const auto project = entry->data(Qt::UserRole + 1);
+            if (project.isValid()) projectsView.setCurrentRow(project.toInt());
+            else if (!entry->data(Qt::UserRole).toString().isEmpty()) openFile(entry->data(Qt::UserRole).toString());
+        });
+        auto *taskExplorer = new QWidget(this);
+        auto *taskLayout = new QVBoxLayout(taskExplorer);
+        taskLayout->setContentsMargins(4, 4, 4, 4);
+        auto *addTask = new QPushButton(tr("Add Task…"), taskExplorer);
+        auto *runTask = new QPushButton(tr("Run Selected Task"), taskExplorer);
+        taskLayout->addWidget(&taskView);
+        taskLayout->addWidget(addTask);
+        taskLayout->addWidget(runTask);
+        auto *taskDock = dock(tr("Task Explorer"), taskExplorer, Qt::BottomDockWidgetArea);
+        taskDock->setObjectName("TaskExplorer");
+        connect(addTask, &QPushButton::clicked, this, [this] { addNamedTask(); });
+        connect(runTask, &QPushButton::clicked, this, [this] { runNamedTask(taskView.currentItem()); });
+        connect(&taskView, &QListWidget::itemActivated, this, &Window::runNamedTask);
         auto *symbolsPanel = new QWidget(this);
         auto *symbolsLayout = new QVBoxLayout(symbolsPanel);
         symbolsLayout->setContentsMargins(0, 0, 0, 0);
@@ -100,7 +169,7 @@ Window::Window() : outline(this) {
         connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); filterSymbols(); };
         problems.setHeaderLabels({tr("Severity"), tr("Line"), tr("Message")});
-        auto *problemsDock = dock(tr("Problems"), &problems, Qt::RightDockWidgetArea);
+        auto *problemsDock = dock(tr("Problems"), &problems, Qt::BottomDockWidgetArea);
         problemsDock->setObjectName("Problems");
         problemsDock->hide();
         connect(&problems, &QTreeWidget::itemActivated, this,
@@ -137,8 +206,8 @@ Window::Window() : outline(this) {
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
 
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
-        terminalDock = dock(tr("Terminal"), &terminal, Qt::RightDockWidgetArea);
-        auto *consoleDock = dock(tr("Task Console"), &console, Qt::RightDockWidgetArea);
+        terminalDock = dock(tr("Terminal"), &terminal, Qt::BottomDockWidgetArea);
+        auto *consoleDock = dock(tr("Task Console"), &console, Qt::BottomDockWidgetArea);
         consoleDock->setObjectName("TaskConsole");
         consoleDock->hide();
         terminalDock->setObjectName("Terminal");
@@ -352,7 +421,7 @@ Window::Window() : outline(this) {
         auto *stripLayout = new QHBoxLayout(panelStrip);
         stripLayout->setContentsMargins(0, 0, 0, 0);
         const QList<QDockWidget *> dockPanels{folders, projectsDock, symbolsDock, problemsDock,
-                                              terminalDock, consoleDock, parametersDock};
+                                              terminalDock, consoleDock, parametersDock, workspaceDock, taskDock};
         for (int i = 0; i < dockPanels.size(); ++i) {
             auto *panel = dockPanels.at(i);
             auto *toggle = panel->toggleViewAction();
@@ -435,6 +504,25 @@ Window::Window() : outline(this) {
             problemsDock->raise();
         });
         addTool(ToolGlyph::Terminal, tr("Terminal"), [this] { showTerminal(); });
+        auto *searchSpacer = new QWidget(panels);
+        searchSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        panels->addWidget(searchSpacer);
+        auto *search = new QLineEdit(panels);
+        search->setPlaceholderText(tr("Search files and text…"));
+        search->setAccessibleName(tr("Search files and text in workspace"));
+        search->setMinimumWidth(500);
+        search->setMaximumWidth(740);
+        search->setMinimumHeight(30);
+        search->setClearButtonEnabled(true);
+        const auto launchSearch = [this, search] {
+            quickOpen(false, search->text(), true);
+        };
+        connect(search, &QLineEdit::returnPressed, this, launchSearch);
+        auto *searchButton = search->addAction(style()->standardIcon(QStyle::SP_FileDialogContentsView),
+                                                QLineEdit::LeadingPosition);
+        searchButton->setToolTip(tr("Search workspace"));
+        connect(searchButton, &QAction::triggered, this, launchSearch);
+        panels->addWidget(search);
         const auto resetPanels = [this, symbolsDock, problemsDock] {
             restoreState(defaultLayout, 1);
             symbolsDock->show();
@@ -635,22 +723,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     splitButton->setPopupMode(QToolButton::InstantPopup);
     buttons->addWidget(splitButton);
     tabs.setCornerWidget(corner, Qt::TopRightCorner);
-    auto *search = new QLineEdit(menuBar());
-    search->setPlaceholderText(tr("Search files and text…"));
-    search->setAccessibleName(tr("Search files and text in workspace"));
-    search->setMinimumWidth(340);
-    search->setMaximumWidth(480);
-    search->setMinimumHeight(30);
-    search->setClearButtonEnabled(true);
-    const auto launchSearch = [this, search] {
-        quickOpen(false, search->text(), true);
-    };
-    connect(search, &QLineEdit::returnPressed, this, launchSearch);
-    auto *searchButton = search->addAction(style()->standardIcon(QStyle::SP_FileDialogContentsView),
-                                            QLineEdit::LeadingPosition);
-    searchButton->setToolTip(tr("Search workspace"));
-    connect(searchButton, &QAction::triggered, this, launchSearch);
-    menuBar()->setCornerWidget(search, Qt::TopRightCorner);
+
 
         file->addAction(tr("Save All"), QKeySequence("Ctrl+Alt+S"), this, [this] {
             for (int i = 0; i < tabs.count(); ++i) {
@@ -791,6 +864,13 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             if (tabs.count()) tabs.setCurrentIndex((tabs.currentIndex() + tabs.count() - 1) % tabs.count());
         });
         lsp->setTitle(tr("&LSP Client"));
+        auto *autoServer = lsp->addAction(tr("Auto-start language servers"));
+        autoServer->setCheckable(true);
+        autoServer->setChecked(QSettings().value("lsp/autoStart", true).toBool());
+        connect(autoServer, &QAction::toggled, this, [this](bool enabled) {
+            QSettings().setValue("lsp/autoStart", enabled);
+            if (enabled) scheduleLanguageServer();
+        });
         lsp->addAction(tr("Restart language server"), this, [this] { startLanguageServer(); });
         lsp->addAction(tr("Signature Help"), QKeySequence("Ctrl+Shift+Space"), this, [this] { requestSignature(true); });
         view->addAction(tr("Full Screen"), QKeySequence("F11"), this, [this] {
@@ -812,7 +892,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             syntax->addAction(tr("Detect from File Name"), this, [this] {
                 if (current()) selectSyntax(Document::detect(current()->path));
             });
-            const auto languages = QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl"}
+            const auto languages = QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl", "PHP"}
                 + syntaxDefinitions().keys();
             for (const auto &language : languages) {
                 auto *action = syntax->addAction(language, this, [this, language] { selectSyntax(language); });
@@ -903,10 +983,11 @@ namespace {
 class SidebarTab final : public QToolButton {
 public:
     explicit SidebarTab(QWidget *parent) : QToolButton(parent) { setAcceptDrops(true); }
-    QSize sizeHint() const override { return QToolButton::sizeHint().transposed(); }
+    QSize sizeHint() const override { return vertical ? QToolButton::sizeHint().transposed() : QToolButton::sizeHint(); }
     QSize minimumSizeHint() const override { return sizeHint(); }
-    bool left = true;
-    std::function<void()> entered;
+    bool left = true, vertical = true;
+    std::function<void()> entered, tearOff;
+    std::function<void(SidebarTab *, int)> receive;
 protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) dragOrigin = event->position().toPoint();
@@ -923,7 +1004,8 @@ protected:
         auto *mime = new QMimeData;
         mime->setData("application/x-myed-sidebar-tab", {});
         drag->setMimeData(mime);
-        drag->exec(Qt::MoveAction);
+        const auto action = drag->exec(Qt::MoveAction);
+        if (action == Qt::IgnoreAction && tearOff && !window()->frameGeometry().contains(QCursor::pos())) tearOff();
         drag->deleteLater();
     }
     void dragEnterEvent(QDragEnterEvent *event) override {
@@ -934,15 +1016,15 @@ protected:
         auto *source = static_cast<SidebarTab *>(event->source());
         auto *layout = static_cast<QBoxLayout *>(parentWidget()->layout());
         const int target = layout->indexOf(this);
-        layout->removeWidget(source);
-        layout->insertWidget(target, source);
+        if (receive) receive(source, target);
         event->acceptProposedAction();
     }
     void enterEvent(QEnterEvent *event) override {
         QToolButton::enterEvent(event);
         if (entered) entered();
     }
-    void paintEvent(QPaintEvent *) override {
+    void paintEvent(QPaintEvent *event) override {
+        if (!vertical) { QToolButton::paintEvent(event); return; }
         QStyleOptionToolButton option;
         initStyleOption(&option);
         option.rect = QRect(0, 0, height(), width());
@@ -955,7 +1037,7 @@ private:
     QPoint dragOrigin;
     bool canMove(QObject *source, const QMimeData *mime) const {
         auto *tab = dynamic_cast<SidebarTab *>(source);
-        return tab && tab != this && tab->parentWidget() == parentWidget() &&
+        return tab && tab != this && tab->window() == window() &&
                mime->hasFormat("application/x-myed-sidebar-tab");
     }
 
@@ -990,7 +1072,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     row->addWidget(dismiss);
     panel->setTitleBarWidget(bar);
 
-    panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    panel->setAllowedAreas(Qt::AllDockWidgetAreas);
     struct PanelState {
         Qt::DockWidgetArea area;
         bool automatic = false;
@@ -1012,20 +1094,26 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         rail->setObjectName(name);
         rail->setMovable(false);
         rail->setFloatable(false);
-        rail->setAllowedAreas(edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea : Qt::RightToolBarArea);
+        const auto toolArea = edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea
+            : edge == Qt::RightDockWidgetArea ? Qt::RightToolBarArea
+            : edge == Qt::TopDockWidgetArea ? Qt::TopToolBarArea : Qt::BottomToolBarArea;
+        rail->setAllowedAreas(toolArea);
         auto *buttons = new QWidget(rail);
         buttons->setObjectName("MyEdPanelRailButtons");
-        auto *layout = new QVBoxLayout(buttons);
+        const bool vertical = edge == Qt::LeftDockWidgetArea || edge == Qt::RightDockWidgetArea;
+        auto *layout = new QBoxLayout(vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, buttons);
         layout->setContentsMargins(1, 2, 1, 2);
         layout->setSpacing(1);
         rail->addWidget(buttons);
-        addToolBar(edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea : Qt::RightToolBarArea, rail);
+        addToolBar(toolArea, rail);
         return rail;
     };
     const auto moveTab = [tab, railFor](Qt::DockWidgetArea edge) {
         auto *buttons = railFor(edge)->findChild<QWidget *>("MyEdPanelRailButtons");
         buttons->layout()->addWidget(tab);
         tab->left = edge == Qt::LeftDockWidgetArea;
+        tab->vertical = tab->left || edge == Qt::RightDockWidgetArea;
+        tab->updateGeometry();
         tab->show();
         tab->update();
     };
@@ -1041,17 +1129,21 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     const auto showPanel = [this, panel, peers, state](bool temporary) {
         if (isMinimized()) return;
         if (panel->isFloating()) { if (!temporary) { panel->show(); panel->raise(); } return; }
+        if (panel->parentWidget() == editorWorkspace) { panel->show(); return; }
         const auto others = peers();
-        const auto widthKey = QStringLiteral("panels/sidebarWidth/%1").arg(int(state->area));
+        const bool vertical = state->area == Qt::LeftDockWidgetArea || state->area == Qt::RightDockWidgetArea;
+        const auto sizeKey = QStringLiteral("panels/dockSize/%1").arg(int(state->area));
         QSettings settings;
-        const int width = others.isEmpty() ? settings.value(widthKey, 280).toInt() : others.first()->width();
+        const int size = others.isEmpty() ? settings.value(sizeKey, vertical ? 280 : 240).toInt()
+            : vertical ? others.first()->width() : others.first()->height();
         if (!others.isEmpty()) {
-            settings.setValue(widthKey, width);
+            settings.setValue(sizeKey, size);
             if (temporary && !state->previous) state->previous = others.first();
         }
         for (auto *other : others) other->hide();
         panel->show();
-        resizeDocks({panel}, {qBound(145, width, qMax(145, this->width() / 2))}, Qt::Horizontal);
+        const int limit = qMax(145, (vertical ? width() : height()) / 2);
+        resizeDocks({panel}, {qBound(145, size, limit)}, vertical ? Qt::Horizontal : Qt::Vertical);
     };
 
     auto *timer = new QTimer(panel);
@@ -1076,7 +1168,8 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         else if (++*leaveTicks >= 4) stopPreview();
     });
     tab->entered = [panel, state, showPanel, timer, leaveTicks] {
-        if (!QSettings().value("panels/hover", true).toBool() || panel->isFloating() || panel->isVisible()) return;
+        if (!QSettings().value("panels/hover", true).toBool() || panel->isFloating() || panel->isVisible() ||
+            panel->property("myedEmbedded").toBool()) return;
         state->previous.clear();
         showPanel(true);
         if (panel->isVisible()) { *leaveTicks = 0; timer->start(); }
@@ -1098,12 +1191,17 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     };
     const auto movePanel = [this, panel, state, moveTab](Qt::DockWidgetArea edge) {
         state->area = edge;
+        if (panel->property("myedEmbedded").toBool()) {
+            panel->hide();
+            panel->setParent(this);
+            panel->setProperty("myedEmbedded", false);
+        }
         panel->setFloating(false);
         addDockWidget(edge, panel);
         moveTab(edge);
     };
     connect(panel, &QDockWidget::dockLocationChanged, panel, [state, moveTab](Qt::DockWidgetArea edge) {
-        if (edge != Qt::LeftDockWidgetArea && edge != Qt::RightDockWidgetArea) return;
+        if (edge == Qt::NoDockWidgetArea) return;
         state->area = edge;
         moveTab(edge);
     });
@@ -1131,30 +1229,85 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         panel->hide();
     });
     auto *edges = new QMenu(tab);
-    edges->addAction(tr("Move to Left Sidebar"), panel, [movePanel, showPanel, stopPreview] {
-        stopPreview(); movePanel(Qt::LeftDockWidgetArea); showPanel(false);
+    for (const auto &[label, edge] : QList<QPair<QString, Qt::DockWidgetArea>>{
+        {tr("Dock Left"), Qt::LeftDockWidgetArea}, {tr("Dock Right"), Qt::RightDockWidgetArea},
+        {tr("Dock Top"), Qt::TopDockWidgetArea}, {tr("Dock Bottom"), Qt::BottomDockWidgetArea}}) {
+        edges->addAction(label, panel, [movePanel, showPanel, stopPreview, edge] {
+            stopPreview(); movePanel(edge); showPanel(false);
+        });
+    }
+    for (const auto &[label, orientation] : QList<QPair<QString, Qt::Orientation>>{
+        {tr("Split Beside Editor"), Qt::Horizontal}, {tr("Split Below Editor"), Qt::Vertical}}) {
+        edges->addAction(label, panel, [this, panel, state, timer, updatePin, orientation] {
+            timer->stop();
+            state->previous.clear();
+            state->automatic = false;
+            panel->setFloating(false);
+            removeDockWidget(panel);
+            panel->setParent(editorWorkspace, Qt::Widget);
+            panel->setProperty("myedEmbedded", true);
+            editorWorkspace->setOrientation(orientation);
+            editorWorkspace->addWidget(panel);
+            editorWorkspace->setStretchFactor(editorWorkspace->indexOf(panel), 0);
+            if (editorWorkspace->count() == 2) {
+                const int extent = orientation == Qt::Horizontal ? editorWorkspace->width() : editorWorkspace->height();
+                editorWorkspace->setSizes({qMax(1, extent * 2 / 3), qMax(1, extent / 3)});
+            }
+            updatePin();
+            panel->show();
+        });
+    }
+    tab->setProperty("myedDockArea", int(area));
+    connect(panel, &QDockWidget::dockLocationChanged, tab, [tab](Qt::DockWidgetArea edge) {
+        if (edge != Qt::NoDockWidgetArea) tab->setProperty("myedDockArea", int(edge));
     });
-    edges->addAction(tr("Move to Right Sidebar"), panel, [movePanel, showPanel, stopPreview] {
-        stopPreview(); movePanel(Qt::RightDockWidgetArea); showPanel(false);
+    auto *relocate = new QAction(tab);
+    relocate->setObjectName("MyEdRelocatePanel");
+    connect(relocate, &QAction::triggered, panel, [tab, movePanel, stopPreview, showPanel] {
+        stopPreview();
+        movePanel(Qt::DockWidgetArea(tab->property("myedRequestedDockArea").toInt()));
+        showPanel(false);
     });
+    tab->receive = [tab](SidebarTab *source, int index) {
+        if (source->parentWidget() != tab->parentWidget()) {
+            source->setProperty("myedRequestedDockArea", tab->property("myedDockArea"));
+            if (auto *relocate = source->findChild<QAction *>("MyEdRelocatePanel")) relocate->trigger();
+        }
+        if (source->parentWidget() != tab->parentWidget()) return;
+        auto *layout = static_cast<QBoxLayout *>(tab->parentWidget()->layout());
+        layout->removeWidget(source);
+        layout->insertWidget(index, source);
+    };
+    tab->tearOff = [panel, state, timer, updatePin, movePanel] {
+        timer->stop();
+        state->previous.clear();
+        state->automatic = false;
+        updatePin();
+        if (panel->property("myedEmbedded").toBool()) movePanel(state->area);
+        panel->setFloating(true);
+        panel->move(QCursor::pos() - QPoint(35, 12));
+        panel->show();
+        panel->raise();
+    };
     for (auto *target : {static_cast<QWidget *>(tab), bar}) {
         target->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(target, &QWidget::customContextMenuRequested, edges,
             [target, edges](const QPoint &point) { edges->popup(target->mapToGlobal(point)); });
     }
-    connect(floating, &QToolButton::clicked, panel, [panel, state, timer, updatePin, showPanel] {
+    connect(floating, &QToolButton::clicked, panel, [panel, state, timer, updatePin, showPanel, movePanel] {
         const bool wasFloating = panel->isFloating();
         timer->stop();
         state->previous.clear();
         state->automatic = false;
         updatePin();
+        if (panel->property("myedEmbedded").toBool()) movePanel(state->area);
         panel->setFloating(!wasFloating);
         showPanel(false);
     });
     connect(dismiss, &QToolButton::clicked, panel, [panel, stopPreview] { stopPreview(); panel->hide(); });
     connect(panel, &QDockWidget::visibilityChanged, panel, [tab, peers, panel](bool visible) {
         tab->setChecked(visible);
-        if (!visible || panel->isFloating()) return;
+        if (!visible || panel->isFloating() || panel->property("myedEmbedded").toBool()) return;
         for (auto *other : peers()) other->hide();
     });
     const auto keepOnScreen = [this, panel] {

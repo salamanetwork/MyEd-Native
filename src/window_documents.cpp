@@ -180,6 +180,7 @@ void Window::label(Document *doc) {
         const auto name = doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName();
         tabs.setTabText(tabs.indexOf(doc), (doc->property("myedPinnedTab").toBool() ? QStringLiteral("◆ ") : QString())
             + name + (doc->isDirty() ? "*" : ""));
+        tabs.setTabIcon(tabs.indexOf(doc), myEdFileIcon(doc->path));
         updateTitle();
     }
 
@@ -281,6 +282,7 @@ bool Window::save(Document *doc, bool as) {
         label(doc);
         syncConsole();
         refreshOutline();
+        if (doc == current()) scheduleLanguageServer();
         return true;
     }
 
@@ -414,6 +416,50 @@ void Window::runProjectTask(bool build, bool configure) {
         settings.setValue(key, command);
         if (configure || command.trimmed().isEmpty()) return;
     }
+    runTaskCommand(command);
+}
+
+QString Window::namedTasksKey() const {
+    return QStringLiteral("projectTasks/%1/named")
+        .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
+}
+
+void Window::refreshTaskExplorer() {
+    taskView.clear();
+    if (activeRoot.isEmpty()) return;
+    const auto tasks = QSettings().value(namedTasksKey()).toMap();
+    for (auto task = tasks.cbegin(); task != tasks.cend(); ++task) {
+        auto *item = new QListWidgetItem(task.key(), &taskView);
+        item->setData(Qt::UserRole, task.value());
+        item->setToolTip(task.value().toString());
+    }
+}
+
+void Window::addNamedTask() {
+    if (activeRoot.isEmpty()) { problem(tr("Open a project or folder first.")); return; }
+    bool accepted = false;
+    const auto name = QInputDialog::getText(this, tr("Add Project Task"), tr("Task name"),
+        QLineEdit::Normal, {}, &accepted).trimmed();
+    if (!accepted || name.isEmpty()) return;
+    QSettings settings;
+    const auto key = namedTasksKey();
+    auto tasks = settings.value(key).toMap();
+    const auto command = QInputDialog::getText(this, tr("Task Command"),
+        tr("Shell command to run in %1").arg(activeRoot), QLineEdit::Normal,
+        tasks.value(name).toString(), &accepted).trimmed();
+    if (!accepted || command.isEmpty()) return;
+    tasks.insert(name, command);
+    settings.setValue(key, tasks);
+    refreshTaskExplorer();
+}
+
+void Window::runNamedTask(QListWidgetItem *item) {
+    if (!item || activeRoot.isEmpty()) return;
+    runTaskCommand(item->data(Qt::UserRole).toString());
+}
+
+void Window::runTaskCommand(const QString &command) {
+    if (command.trimmed().isEmpty()) return;
     if (auto *dock = findChild<QDockWidget *>("TaskConsole")) { dock->show(); dock->raise(); }
     console.directory = activeRoot;
     if (!console.run(command)) statusBar()->showMessage(tr("A task is already running or the shell is unavailable."), 4000);

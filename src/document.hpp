@@ -46,6 +46,7 @@ public:
         if (QStringList{"edx", "edw", "json"}.contains(ext)) return "JSON";
         if (QStringList{"xml", "xsd", "svg"}.contains(ext)) return "XML";
         if (QStringList{"cpp", "cc", "c", "hpp", "h", "cxx", "hxx"}.contains(ext)) return "C/C++";
+        if (ext == "php" || ext == "phtml") return "PHP";
         if (ext == "py" || ext == "pyw" || ext == "pyi") return "Python";
         if (ext == "pl" || ext == "pm") return "Perl";
         return "Text";

@@ -27,7 +27,7 @@
 void Window::restoreLayout() {
         QSettings settings;
         restoreGeometry(settings.value("geometry").toByteArray());
-        if (!restoreState(settings.value("dockStateSidebars").toByteArray(), 1)) restoreState(defaultLayout, 1);
+        if (!restoreState(settings.value("dockStateFlexibleRails").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
 void Window::restoreSession(bool manual) {
@@ -232,7 +232,7 @@ void Window::closeEvent(QCloseEvent *event) {
         if (!confirmDocuments(documents)) { event->ignore(); return; }
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
-        settings.setValue("dockStateSidebars", saveState(1));
+        settings.setValue("dockStateFlexibleRails", saveState(1));
 
         const auto editors = captureEditors();
         QStringList projectPaths;
@@ -405,7 +405,8 @@ void Window::setProjects(const QList<Project> &next, int row) {
         const QSignalBlocker blocked(&projectsView);
         projects = next;
         projectsView.clear();
-        for (const auto &project : projects) projectsView.addItem(project.name);
+        for (const auto &project : projects)
+            new QListWidgetItem(myEdFileIcon(project.file), project.name, &projectsView);
         if (row >= 0 && row < projects.size()) projectsView.setCurrentRow(row);
         updateContext();
     }
@@ -424,6 +425,17 @@ void Window::updateContext() {
             tree.setRootIndex(model.setRootPath(activeRoot));
 
         }
+        workspaceView.clear();
+        if (!workspace.isEmpty()) {
+            auto *entry = new QListWidgetItem(myEdFileIcon(workspace), QFileInfo(workspace).fileName(), &workspaceView);
+            entry->setData(Qt::UserRole, workspace);
+        }
+        for (int i = 0; i < projects.size(); ++i) {
+            const auto &project = projects.at(i);
+            auto *entry = new QListWidgetItem(myEdFileIcon(project.file), project.name, &workspaceView);
+            entry->setData(Qt::UserRole + 1, i);
+        }
+        refreshTaskExplorer();
         syncConsole();
         statusBar()->showMessage(activeRoot);
         indexWorkspace();

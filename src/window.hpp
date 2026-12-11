@@ -19,6 +19,13 @@ class QMenu;
 
 struct Project { QString file; QString name; QString root; };
 
+QIcon myEdFileIcon(const QString &path);
+
+class MyEdFileSystemModel : public QFileSystemModel {
+public:
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+};
+
 class Window : public QMainWindow {
 public:
     Window();
@@ -45,11 +52,12 @@ protected:
 
 private:
     QTabWidget tabs;
+    QSplitter *editorWorkspace = nullptr;
     QList<QPair<QString, int>> closedTabs;
     QPointer<Document> pinnedSplit;
     QTreeView tree;
-    QFileSystemModel model;
-    QListWidget projectsView;
+    MyEdFileSystemModel model;
+    QListWidget projectsView, workspaceView, taskView;
     CommandConsole console;
     TerminalPanel terminal;
     QDockWidget *folderDock;
@@ -99,6 +107,11 @@ private:
     void checkpoint(Document *doc);
     void recoverDocuments();
     void runProjectTask(bool build, bool configure = false);
+    void runTaskCommand(const QString &command);
+    QString namedTasksKey() const;
+    void refreshTaskExplorer();
+    void addNamedTask();
+    void runNamedTask(QListWidgetItem *item);
     void quickOpen(bool palette = false, const QString &initial = {}, bool searchContents = false);
     QPointer<QDialog> quickPopup;
     void compareDocument(const QString &base);
@@ -132,6 +145,7 @@ private:
     static QString languageId(const Document *doc);
     static QString serverKey(const Document *doc);
     void startLanguageServer(bool interactive = true);
+    void scheduleLanguageServer();
     void configureServer();
     void refreshOutline(bool clear = true);
     QLineEdit symbolFilter;

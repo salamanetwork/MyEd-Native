@@ -51,9 +51,19 @@ QString Window::serverKey(const Document *doc) {
         const auto plugin = syntaxDefinitions().constFind(doc->language);
         if (plugin != syntaxDefinitions().cend()) return "syntax-" + plugin->id;
         const auto id = languageId(doc);
-        return id == "c" || id == "cpp" ? QString("clangd") : id == "python" ? QString("pylsp")
+        return id == "c" || id == "cpp" ? QString("clangd") : id == "php" ? QString("intelephense") : id == "python" ? QString("pylsp")
              : id == "perl" ? QString("perlnavigator") : QString();
     }
+
+void Window::scheduleLanguageServer() {
+    const QPointer<Document> doc = current();
+    if (!doc || doc->path.isEmpty() || serverKey(doc.data()).isEmpty() ||
+        !QSettings().value("lsp/autoStart", true).toBool()) return;
+    QTimer::singleShot(150, this, [this, doc] {
+        if (!doc || current() != doc || !QSettings().value("lsp/autoStart", true).toBool()) return;
+        if (!outline.running() || outlineKind != serverKey(doc.data())) startLanguageServer(false);
+    });
+}
 
 void Window::startLanguageServer(bool interactive) {
         const auto *doc = current();
@@ -68,7 +78,7 @@ void Window::startLanguageServer(bool interactive) {
             return;
         }
         QStringList args = configured.isEmpty() ? QStringList{key} : QProcess::splitCommand(configured);
-        if (key == "perlnavigator" && configured.isEmpty()) args.append("--stdio");
+        if ((key == "perlnavigator" || key == "intelephense") && configured.isEmpty()) args.append("--stdio");
         if (args.isEmpty()) return;
         auto program = args.takeFirst();
         if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
@@ -106,7 +116,7 @@ void Window::configureServer() {
         auto command = QInputDialog::getText(this, tr("Language server command"),
             tr("Executable and arguments for %1").arg(key), QLineEdit::Normal,
             settings.value("lsp/" + key, key.startsWith("syntax-") ? QString() :
-                key == "perlnavigator" ? key + " --stdio" : key).toString(), &accepted);
+                (key == "perlnavigator" || key == "intelephense") ? key + " --stdio" : key).toString(), &accepted);
         if (accepted) settings.setValue("lsp/" + key, command.trimmed());
     }
 

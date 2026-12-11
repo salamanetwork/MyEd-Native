@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include <QDockWidget>
+#include <QMenu>
 #include <QToolButton>
 #include <cstdio>
 
@@ -49,6 +50,28 @@ int runSmokeTests(QApplication &app, Window &window) {
         panel->show();
         if (!panel->isVisible()) return fail(51, "reopen");
     }
+    auto *terminal = window.findChild<QDockWidget *>("Terminal");
+    if (!terminal || window.dockWidgetArea(terminal) != Qt::BottomDockWidgetArea) return 53;
+    QMenu *terminalMenu = nullptr;
+    for (auto *button : window.findChildren<QToolButton *>("MyEdPanelTab")) {
+        if (button->text() == terminal->windowTitle()) terminalMenu = button->findChild<QMenu *>();
+    }
+    if (!terminalMenu) return 54;
+    const auto activate = [terminalMenu](const QString &label) {
+        for (auto *action : terminalMenu->actions())
+            if (action->text() == label) { action->trigger(); return true; }
+        return false;
+    };
+    for (const auto &[label, edge] : QList<QPair<QString, Qt::DockWidgetArea>>{
+        {"Dock Top", Qt::TopDockWidgetArea}, {"Dock Left", Qt::LeftDockWidgetArea},
+        {"Dock Right", Qt::RightDockWidgetArea}, {"Dock Bottom", Qt::BottomDockWidgetArea}}) {
+        if (!activate(label) || window.dockWidgetArea(terminal) != edge) return 55;
+    }
+    if (!activate("Split Below Editor") || terminal->parentWidget() != window.centralWidget()) return 56;
+    if (!activate("Dock Bottom") || window.dockWidgetArea(terminal) != Qt::BottomDockWidgetArea) return 57;
+    Document php("index.php", "<?php");
+    if (php.language != "PHP" || myEdFileIcon("a.c").isNull() || myEdFileIcon("a.hpp").isNull() ||
+        myEdFileIcon("app.edw").isNull()) return 58;
     window.hide();
     SyntaxDefinition definition;
     const QJsonObject syntax{{"schemaVersion", 1}, {"id", "myed-test"}, {"name", "MyEd Test"},
