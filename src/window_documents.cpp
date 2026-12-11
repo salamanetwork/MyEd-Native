@@ -249,6 +249,36 @@ bool Window::confirm(Document *doc) {
         }
 }
 
+void Window::closeTab(int index) {
+        auto *doc = static_cast<Document *>(tabs.widget(index));
+        if (!doc || !confirm(doc)) return;
+        if (!doc->path.isEmpty()) {
+            if (closedTabs.size() == 30) closedTabs.removeFirst();
+            closedTabs.append({doc->path, doc->source->textCursor().position()});
+        }
+        if (pinnedSplit == doc) pinnedSplit.clear();
+        for (int i = 0; i < tabs.count(); ++i) {
+            auto *panel = static_cast<Document *>(tabs.widget(i));
+            if (panel == doc || panel->splitTarget() == doc) panel->closeCodeSplit();
+        }
+        if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
+        tabs.removeTab(index);
+        doc->deleteLater();
+    }
+
+void Window::setMode(bool source, bool preview) {
+        auto *doc = current();
+        if (!doc || (preview && !doc->canPreview())) return;
+        doc->showSource(source);
+        doc->preview->setVisible(preview);
+        if (preview) doc->refresh();
+    }
+
+Window::~Window() {
+    for (int i = 0; i < tabs.count(); ++i)
+        static_cast<Document *>(tabs.widget(i))->closeCodeSplit();
+}
+
 void Window::splitWithFile() {
     auto *first = current();
     if (!first) return;
