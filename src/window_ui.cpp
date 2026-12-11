@@ -5,7 +5,6 @@
 #include <QCursor>
 #include <QScreen>
 #include <QFrame>
-#include <QWidgetAction>
 
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -942,11 +941,17 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         const auto area = edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea
             : edge == Qt::RightDockWidgetArea ? Qt::RightToolBarArea
             : edge == Qt::TopDockWidgetArea ? Qt::TopToolBarArea : Qt::BottomToolBarArea;
+        const bool vertical = edge == Qt::LeftDockWidgetArea || edge == Qt::RightDockWidgetArea;
+        auto *buttons = new QWidget(rail);
+        buttons->setObjectName("MyEdPanelRailButtons");
+        auto *layout = new QBoxLayout(vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, buttons);
+        layout->setContentsMargins(2, 2, 2, 2);
+        layout->setSpacing(2);
+        rail->addWidget(buttons);
         addToolBar(area, rail);
         rail->hide();
         return rail;
     };
-    auto railAction = std::make_shared<QPointer<QAction>>();
     const auto showOverlay = [this, overlay, state] {
         auto *editor = centralWidget();
         if (!editor || !isVisible() || isMinimized()) return;
@@ -980,15 +985,18 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         content->setFocus();
     });
 
-    const auto pinPanel = [this, panel, bar, pin, timer, state, overlay, content, railAction, railFor] {
+    const auto pinPanel = [this, panel, bar, pin, tab, timer, state, overlay, content, railFor] {
         timer->stop();
         overlay->hide();
         state->autoHide = false;
         state->held = false;
-        if (*railAction) {
+        if (tab->parentWidget() != this) {
             auto *rail = railFor(state->area);
-            rail->removeAction(*railAction);
-            if (rail->actions().isEmpty()) rail->hide();
+            auto *layout = tab->parentWidget()->layout();
+            layout->removeWidget(tab);
+            tab->hide();
+            tab->setParent(this);
+            if (!layout->count()) rail->hide();
         }
         content->setParent(panel);
         bar->setParent(panel);
@@ -1004,7 +1012,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         panel->show();
     };
     connect(pin, &QToolButton::clicked, panel,
-        [this, panel, bar, pin, tab, timer, state, overlayLayout, content, railAction, railFor, pinPanel] {
+        [this, panel, bar, pin, tab, timer, state, overlayLayout, content, railFor, pinPanel] {
         if (state->autoHide) { pinPanel(); return; }
         if (dockWidgetArea(panel) != Qt::NoDockWidgetArea) state->area = dockWidgetArea(panel);
         state->autoHide = true;
@@ -1020,13 +1028,8 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         bar->show();
         content->show();
         auto *rail = railFor(state->area);
-        // QWidgetAction owns its widget, so retain the action instead of recreating the tab.
-        if (!*railAction) {
-            auto *action = new QWidgetAction(panel);
-            action->setDefaultWidget(tab);
-            *railAction = action;
-        }
-        rail->addAction(*railAction);
+        auto *buttons = rail->findChild<QWidget *>("MyEdPanelRailButtons");
+        buttons->layout()->addWidget(tab);
         rail->show();
         tab->show();
         pin->setText(QStringLiteral("⊙"));
