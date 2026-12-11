@@ -27,8 +27,8 @@ static QIcon myEdIcon() {
         paint.setBrush(QColor("#eef5ff"));
         paint.drawPath(page);
         paint.setPen(QPen(QColor("#3165a6"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        paint.drawPolyline(QPolygonF{QPointF(27, 28), QPointF(22, 33), QPointF(27, 38)});
-        paint.drawPolyline(QPolygonF{QPointF(38, 28), QPointF(43, 33), QPointF(38, 38)});
+        paint.drawPolyline(QPolygonF(QList<QPointF>{QPointF(27, 28), QPointF(22, 33), QPointF(27, 38)}));
+        paint.drawPolyline(QPolygonF(QList<QPointF>{QPointF(38, 28), QPointF(43, 33), QPointF(38, 38)}));
         paint.drawLine(QPointF(35, 26), QPointF(30, 40));
         paint.end();
         icon.addPixmap(pixels);
