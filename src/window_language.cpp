@@ -341,7 +341,7 @@ void Window::previewRename(const QJsonObject &response) {
         }
         return nullptr;
     };
-    for (auto file = changes.cbegin(); file != changes.cend(); ++file) {
+    for (auto file = changes.constBegin(); file != changes.constEnd(); ++file) {
         const auto url = QUrl(file.key());
         const auto path = QFileInfo(url.toLocalFile()).canonicalFilePath();
         if (!url.isLocalFile() || path.isEmpty() || !file.value().isArray()) {
