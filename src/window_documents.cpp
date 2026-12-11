@@ -189,7 +189,13 @@ bool Window::confirm(Document *doc) {
 
 void Window::closeTab(int index) {
         auto *doc = static_cast<Document *>(tabs.widget(index));
-        if (doc && confirm(doc)) { tabs.removeTab(index); doc->deleteLater(); }
+        if (!doc || !confirm(doc)) return;
+        for (int i = 0; i < tabs.count(); ++i) {
+            auto *panel = static_cast<Document *>(tabs.widget(i));
+            if (panel == doc || panel->splitTarget() == doc) panel->closeCodeSplit();
+        }
+        tabs.removeTab(index);
+        doc->deleteLater();
     }
 
 void Window::setMode(bool source, bool preview) {
@@ -199,3 +205,25 @@ void Window::setMode(bool source, bool preview) {
         doc->preview->setVisible(preview);
         if (preview) doc->refresh();
     }
+
+Window::~Window() {
+    for (int i = 0; i < tabs.count(); ++i)
+        static_cast<Document *>(tabs.widget(i))->closeCodeSplit();
+}
+
+void Window::splitWithFile() {
+    auto *first = current();
+    if (!first) return;
+    const auto path = QFileDialog::getOpenFileName(this, tr("Open File in Split"), activeRoot);
+    if (path.isEmpty()) return;
+    if (first->path.isEmpty() && first->source->document()->isEmpty() &&
+        !first->source->document()->isModified() && tabs.count() == 1) {
+        openFile(path);
+        return;
+    }
+    openFile(path);
+    auto *second = current();
+    if (!second || second->path != QFileInfo(path).canonicalFilePath()) return;
+    tabs.setCurrentWidget(first);
+    first->splitCode(Qt::Horizontal, second);
+}

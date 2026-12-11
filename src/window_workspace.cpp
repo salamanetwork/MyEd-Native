@@ -44,11 +44,18 @@ void Window::restoreSession() {
         }
         updateContext();
         const auto splits = settings.value("editorSplits").toMap();
-        for (const auto &file : settings.value("files").toStringList()) {
-            if (!QFileInfo(file).isFile()) continue;
-            openFile(file, false);
-            if (current() && current()->path == QFileInfo(file).canonicalFilePath())
-                current()->restoreCodeSplit(splits.value(file).toMap());
+        for (const auto &file : settings.value("files").toStringList())
+            if (QFileInfo(file).isFile()) openFile(file, false);
+        QHash<QString, Document *> documents;
+        for (int i = 0; i < tabs.count(); ++i) {
+            auto *doc = static_cast<Document *>(tabs.widget(i));
+            documents.insert(doc->path, doc);
+        }
+        for (auto *doc : documents) {
+            const auto state = splits.value(doc->path).toMap();
+            const auto peerFile = state.value("peerFile").toString();
+            auto *peer = peerFile.isEmpty() ? nullptr : documents.value(peerFile);
+            if (peerFile.isEmpty() || peer) doc->restoreCodeSplit(state, peer);
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);

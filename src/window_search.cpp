@@ -59,6 +59,7 @@ void Window::quickOpen(bool palette) {
         const QList<QPair<QString, std::function<void()>>> commands{
             {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
             {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
+            {tr("Open Another File in Split"), [this] { splitWithFile(); }},
             {tr("Close Editor Split"), [this] { if (current()) current()->closeCodeSplit(); }},
             {tr("Compare with Last Saved"), [this] { compareDocument("saved"); }},
             {tr("Compare with Git HEAD"), [this] { compareDocument("head"); }},
@@ -362,7 +363,7 @@ void Window::newWorkspaceFile() {
 }
 
 void Window::webSearch() {
-    auto query = current() ? current()->source->textCursor().selectedText() : QString();
+    auto query = current() ? current()->focusedEditor()->textCursor().selectedText() : QString();
     query.replace(QChar::ParagraphSeparator, ' ');
     bool accepted = false;
     query = QInputDialog::getText(this, tr("Web Search"), tr("Query to send to DuckDuckGo"),
@@ -376,7 +377,7 @@ void Window::webSearch() {
 }
 
 void Window::compareDocument(const QString &base) {
-    auto *doc = current();
+    auto *doc = current() ? current()->focusedDocument() : nullptr;
     if (!doc || (doc->path.isEmpty() && base != "file")) {
         problem(tr("Save the current document first."));
         return;

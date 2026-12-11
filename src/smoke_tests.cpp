@@ -54,6 +54,14 @@ int runSmokeTests(QApplication &app, Window &window) {
     history.splitCode(Qt::Horizontal);
     if (history.codeSplitState().isEmpty()) return 32;
     history.closeCodeSplit();
+    Document other("other.txt", "peer");
+    history.splitCode(Qt::Vertical, &other);
+    const auto savedSplit = history.codeSplitState();
+    if (history.splitTarget() != &other || savedSplit.value("peerFile").toString() != "other.txt") return 33;
+    history.closeCodeSplit();
+    history.restoreCodeSplit(savedSplit, &other);
+    if (history.splitTarget() != &other) return 34;
+    history.closeCodeSplit();
     CommandConsole console;
     if (console.process.state() != QProcess::NotRunning || !console.output.toPlainText().isEmpty())
         return 1;

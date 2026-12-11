@@ -180,8 +180,8 @@ Window::Window() : outline(this) {
             const auto name = QFileDialog::getOpenFileName(this, tr("Open File"));
             if (!name.isEmpty()) openFile(name);
         });
-        file->addAction(tr("&Save"), QKeySequence::Save, this, [this] { if (current()) save(current()); });
-        file->addAction(tr("Save &As…"), QKeySequence::SaveAs, this, [this] { if (current()) save(current(), true); });
+        file->addAction(tr("&Save"), QKeySequence::Save, this, [this] { if (current()) save(current()->focusedDocument()); });
+        file->addAction(tr("Save &As…"), QKeySequence::SaveAs, this, [this] { if (current()) save(current()->focusedDocument(), true); });
         file->addAction(tr("Close Tab"), QKeySequence::Close, this, [this] { closeTab(tabs.currentIndex()); });
 
         auto *edit = menuBar()->addMenu(tr("&Edit"));
@@ -403,6 +403,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     auto *split = view->addMenu(tr("Split Editor"));
     split->addAction(tr("Side by side"), this, [this] { if (current()) current()->splitCode(Qt::Horizontal); });
     split->addAction(tr("Above and below"), this, [this] { if (current()) current()->splitCode(Qt::Vertical); });
+    split->addAction(tr("Open another file in split…"), this, [this] { splitWithFile(); });
     split->addAction(tr("Close split"), this, [this] { if (current()) current()->closeCodeSplit(); });
     auto *compare = file->addMenu(tr("Compare"));
     compare->addAction(tr("With last saved"), this, [this] { compareDocument("saved"); });

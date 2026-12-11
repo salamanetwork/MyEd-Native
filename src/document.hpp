@@ -2,6 +2,8 @@
 
 #include "editor.hpp"
 #include <QSplitter>
+#include <QPointer>
+#include <QShortcut>
 #include <QTextBrowser>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -65,30 +67,45 @@ public:
                 : text);
         }
     }
-    void splitCode(Qt::Orientation orientation) {
+    void splitCode(Qt::Orientation orientation, Document *other = nullptr) {
+        auto *target = other ? other : this;
+        if (second && splitTarget() != target) closeCodeSplit();
         editors->setOrientation(orientation);
         if (!second) {
             second = new QPlainTextEdit(editors);
-            second->setDocument(source->document());
-            second->setFont(source->font());
+            peer = target;
+            second->setDocument(target->source->document());
+            second->setFont(target->source->font());
+            second->setReadOnly(target->source->isReadOnly());
+            for (const auto operation : {QKeySequence::Undo, QKeySequence::Redo}) {
+                auto *shortcut = new QShortcut(QKeySequence(operation), second);
+                shortcut->setContext(Qt::WidgetShortcut);
+                connect(shortcut, &QShortcut::activated, second, [this, operation] {
+                    replay(operation == QKeySequence::Redo);
+                });
+            }
             second->setLineWrapMode(QPlainTextEdit::NoWrap);
-            second->setTabStopDistance(source->tabStopDistance());
-            second->setTextCursor(source->textCursor());
+            second->setTabStopDistance(target->source->tabStopDistance());
+            second->setTextCursor(target->source->textCursor());
             editors->addWidget(second);
         }
         editors->setSizes({1, 1});
         second->setFocus();
     }
-    void closeCodeSplit() { delete second; second = nullptr; source->setFocus(); }
+    Document *splitTarget() const { return peer.data(); }
+    Document *focusedDocument() { return second && second->hasFocus() && peer ? peer.data() : this; }
+    QPlainTextEdit *focusedEditor() { return second && second->hasFocus() ? second : source; }
+    void closeCodeSplit() { delete second; second = nullptr; peer.clear(); }
+
     QVariantMap codeSplitState() const {
-        if (!second) return {};
-        return {{"layout", editors->saveState()}, {"firstCursor", source->textCursor().position()},
+        if (!second || !peer || (peer != this && peer->path.isEmpty())) return {};
+        return {{"peerFile", peer != this ? peer->path : QString()}, {"layout", editors->saveState()}, {"firstCursor", source->textCursor().position()},
             {"secondCursor", second->textCursor().position()}, {"firstScroll", source->verticalScrollBar()->value()},
             {"secondScroll", second->verticalScrollBar()->value()}, {"orientation", int(editors->orientation())}};
     }
-    void restoreCodeSplit(const QVariantMap &state) {
+    void restoreCodeSplit(const QVariantMap &state, Document *other = nullptr) {
         if (state.isEmpty()) return;
-        splitCode(state.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal);
+        splitCode(state.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal, other);
         editors->restoreState(state.value("layout").toByteArray());
         const auto restoreView = [&](QPlainTextEdit *editor, const QString &caret, const QString &scroll) {
             auto cursor = editor->textCursor();
@@ -100,7 +117,7 @@ public:
         restoreView(second, "secondCursor", "secondScroll");
     }
     void showSource(bool show) { editors->setVisible(show); }
-    void replay(bool redo) { source->replay(redo, second && second->hasFocus() ? second : source); }
+    void replay(bool redo) { focusedDocument()->source->replay(redo, focusedEditor()); }
     QString language;
     QTimer previewRefresh;
     QString path;
@@ -111,4 +128,5 @@ public:
 private:
     QSplitter *editors;
     QPlainTextEdit *second = nullptr;
+    QPointer<Document> peer;
 };

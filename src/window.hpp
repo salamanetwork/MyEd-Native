@@ -22,6 +22,7 @@ struct Project { QString file; QString name; QString root; };
 class Window : public QMainWindow {
 public:
     Window();
+    ~Window() override;
 
     void restoreLayout();
 
@@ -90,6 +91,7 @@ private:
     void quickOpen(bool palette = false);
     void compareDocument(const QString &base);
     void newWorkspaceFile();
+    void splitWithFile();
     void webSearch();
     void showProjectSearch();
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
