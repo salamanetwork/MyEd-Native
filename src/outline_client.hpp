@@ -141,6 +141,17 @@ public:
             {"position", QJsonObject{{"line", line}, {"character", column}}}}, requestId);
         return true;
     }
+    bool requestReferences(int line, int column) {
+        if (!ready || currentUri.isEmpty()) return false;
+        if (debounce.isActive()) synchronize(false);
+        referencesId = ++requestId;
+        referencesRevision = revision;
+        send("textDocument/references", {{"textDocument", QJsonObject{{"uri", currentUri}}},
+            {"position", QJsonObject{{"line", line}, {"character", column}}},
+            {"context", QJsonObject{{"includeDeclaration", true}}}}, referencesId);
+        return true;
+    }
+    std::function<void(const QJsonArray &)> references = [](const QJsonArray &) {};
     bool requestHover(int line, int column, quint64 sequence) {
         if (!ready || currentUri.isEmpty()) return false;
         if (debounce.isActive()) synchronize(false);
@@ -188,6 +199,7 @@ private:
     QByteArray readBuffer, serverError;
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
+    int referencesId = -1, referencesRevision = -1;
     int version = 0, requestId = 10, revision = 0;
     struct Navigation { int id = 0, line = 0, column = 0; };
     Navigation fallbackDefinition;
@@ -290,6 +302,9 @@ private:
             const auto call = wantedSignature;
             wantedSignature = {};
             if (call.sequence) requestSignature(call.line, call.column, call.sequence);
+        } else if (id.isDouble() && id.toInt() == referencesId) {
+            referencesId = -1;
+            if (referencesRevision == revision) references(response.value("result").toArray());
         } else if (hoverRevision.contains(id.toInt())) {
             const auto query = hoverRevision.take(id.toInt());
             if (query.first == revision) hover(query.second, response.value("result").toObject().value("contents"));

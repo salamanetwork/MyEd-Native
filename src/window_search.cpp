@@ -81,7 +81,14 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     header->addWidget(close);
     layout->addLayout(header);
     auto *results = new QListWidget(&dialog);
-    layout->addWidget(results);
+    auto *resultPane = new QSplitter(&dialog);
+    resultPane->addWidget(results);
+    auto *context = new QPlainTextEdit(resultPane);
+    context->setReadOnly(true);
+    context->setFont(codeFont());
+    resultPane->addWidget(context);
+    resultPane->setSizes({450, 260});
+    layout->addWidget(resultPane);
     auto *feedback = new QLabel(&dialog);
     layout->addWidget(feedback);
         const QList<QPair<QString, std::function<void()>>> commands{
@@ -96,6 +103,9 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
             {tr("Find in Document"), [this] { showFind(); }},
             {tr("New File"), [this] { newWorkspaceFile(); }},
             {tr("Web Search"), [this] { webSearch(); }},
+            {tr("Git Project Status"), [this] { showGit(); }},
+            {tr("Run Project"), [this] { runProjectTask(false); }},
+            {tr("Build Project"), [this] { runProjectTask(true); }},
             {tr("Preferences"), [this] { preferences(); }},
         };
     QTimer scan;
@@ -135,6 +145,34 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
             offset = end + 1;
         }
     };
+    connect(results, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem *item) {
+        context->clear();
+        if (!item) return;
+        const auto path = item->data(Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        QString text;
+        bool isOpen = false;
+        for (int i = 0; i < tabs.count(); ++i) {
+            const auto *doc = static_cast<Document *>(tabs.widget(i));
+            if (doc->path != path) continue;
+            text = doc->source->toPlainText();
+            isOpen = true;
+            break;
+        }
+        if (!isOpen) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024) return;
+            QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+            text = decoder(file.readAll());
+            if (decoder.hasError() || text.contains(QChar::Null)) return;
+        }
+        const auto lines = text.split('\n');
+        const int line = qMax(0, item->data(Qt::UserRole + 2).toInt());
+        QStringList preview;
+        for (int i = qMax(0, line - 4); i < qMin(int(lines.size()), line + 5); ++i)
+            preview.append(QStringLiteral("%1  %2").arg(i + 1).arg(lines.at(i).left(500)));
+        context->setPlainText(preview.join('\n'));
+    });
     const auto selectFirst = [&] {
         if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
     };
@@ -333,7 +371,15 @@ void Window::showProjectSearch() {
     auto *matchCase = new QCheckBox(tr("Match case"), &dialog);
     form->addRow(tr("Find text"), find);
     form->addRow(tr("Replace with"), replace);
+    auto *regex = new QCheckBox(tr("Regular expression"), &dialog);
+    auto *whole = new QCheckBox(tr("Whole word"), &dialog);
+    auto *include = new QLineEdit("*", &dialog);
+    auto *exclude = new QLineEdit(".git;.venv;build;node_modules", &dialog);
+    form->addRow(tr("File patterns (separated by ;)"), include);
+    form->addRow(tr("Excluded folders"), exclude);
     form->addRow(matchCase);
+    form->addRow(regex);
+    form->addRow(whole);
     layout->addLayout(form);
     auto *rows = new QTreeWidget(&dialog);
     rows->setHeaderLabels({tr("File and line"), tr("Current text"), tr("After replacement")});
@@ -343,17 +389,19 @@ void Window::showProjectSearch() {
     layout->addWidget(message);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     auto *preview = buttons->addButton(tr("Preview"), QDialogButtonBox::ActionRole);
-    auto *apply = buttons->addButton(tr("Replace Checked Files"), QDialogButtonBox::ActionRole);
+    auto *apply = buttons->addButton(tr("Replace Checked Matches"), QDialogButtonBox::ActionRole);
     apply->setEnabled(false);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
-    struct Change { QString path; QByteArray original, updated; QTreeWidgetItem *item; };
+    struct Match { int start, length; QTreeWidgetItem *item; };
+    struct Change { QString path; QByteArray original; QString decoded; QList<Match> matches; };
     QList<Change> changes;
     QTimer scan;
     std::unique_ptr<QDirIterator> files;
     QString needle, replacement;
-    Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+    QRegularExpression expression;
+    int totalMatches = 0;
     qsizetype bytesInPreview = 0;
     int examined = 0;
 
@@ -368,12 +416,21 @@ void Window::showProjectSearch() {
     connect(find, &QLineEdit::textChanged, &dialog, reset);
     connect(replace, &QLineEdit::textChanged, &dialog, reset);
     connect(matchCase, &QCheckBox::toggled, &dialog, reset);
+    connect(regex, &QCheckBox::toggled, &dialog, reset);
+    connect(whole, &QCheckBox::toggled, &dialog, reset);
+    connect(include, &QLineEdit::textChanged, &dialog, reset);
+    connect(exclude, &QLineEdit::textChanged, &dialog, reset);
     connect(preview, &QPushButton::clicked, &dialog, [&] {
         reset();
         needle = find->text();
         replacement = replace->text();
         if (needle.isEmpty()) return;
-        sensitivity = matchCase->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        auto pattern = regex->isChecked() ? needle : QRegularExpression::escape(needle);
+        if (whole->isChecked()) pattern = QStringLiteral("(?<![\\p{L}\\p{N}_])(?:%1)(?![\\p{L}\\p{N}_])").arg(pattern);
+        expression = QRegularExpression(pattern, matchCase->isChecked() ? QRegularExpression::NoPatternOption
+                                                                       : QRegularExpression::CaseInsensitiveOption);
+        if (!expression.isValid()) { message->setText(expression.errorString()); return; }
+        totalMatches = 0;
         files = std::make_unique<QDirIterator>(root.absolutePath(),
             QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
         examined = 0;
@@ -385,47 +442,62 @@ void Window::showProjectSearch() {
         QElapsedTimer time;
         time.start();
         while (files->hasNext() && time.elapsed() < 12 && examined < 15000 &&
-               changes.size() < 300 && bytesInPreview < 24 * 1024 * 1024) {
+               changes.size() < 300 && totalMatches < 3000 && bytesInPreview < 24 * 1024 * 1024) {
             const QString path = files->next();
             ++examined;
+            const auto relative = root.relativeFilePath(path);
+            auto folders = relative.split('/');
+            folders.removeLast();
+            const auto ignored = exclude->text().split(';', Qt::SkipEmptyParts);
+            if (std::any_of(folders.cbegin(), folders.cend(), [&](const QString &folder) { return QDir::match(ignored, folder); }))
+                continue;
+            const auto patterns = include->text().split(';', Qt::SkipEmptyParts);
+            if (!patterns.isEmpty() && !QDir::match(patterns, QFileInfo(path).fileName())) continue;
             QFile file(path);
             if (file.size() > 1024 * 1024 || !file.open(QIODevice::ReadOnly)) continue;
             const auto original = file.readAll();
             QStringDecoder decode(QStringDecoder::Utf8);
             const QString decoded = decode(original);
-            if (decode.hasError() || decoded.contains(QChar::Null) || !decoded.contains(needle, sensitivity)) continue;
-            if (replacement.size() > needle.size() &&
-                decoded.size() + qint64(decoded.count(needle, sensitivity)) * (replacement.size() - needle.size())
-                    > 4 * 1024 * 1024) continue;
-            auto updated = decoded;
-            updated.replace(needle, replacement, sensitivity);
-            auto encoded = updated.toUtf8();
-            if (original.startsWith("\xef\xbb\xbf")) encoded.prepend("\xef\xbb\xbf");
-            auto *item = new QTreeWidgetItem(rows, {root.relativeFilePath(path)});
+            if (decode.hasError() || decoded.contains(QChar::Null)) continue;
+            auto matches = expression.globalMatch(decoded);
+            if (!matches.hasNext()) continue;
+            Change change{path, original, decoded, {}};
+            auto *item = new QTreeWidgetItem(rows, {relative});
+            item->setFlags(item->flags() | Qt::ItemIsAutoTristate);
             item->setCheckState(0, Qt::Unchecked);
-            for (qsizetype start = 0, line = 1, shown = 0; start < decoded.size() && shown < 20; ++line) {
-                const auto newline = decoded.indexOf('\n', start);
-                const auto end = newline < 0 ? decoded.size() : newline;
-                const auto originalLine = decoded.mid(start, end - start);
-                if (originalLine.contains(needle, sensitivity)) {
-                    auto changedLine = originalLine;
-                    changedLine.replace(needle, replacement, sensitivity);
-                    auto *entry = new QTreeWidgetItem(item, {QString::number(line), originalLine.left(300), changedLine.left(300)});
-                    entry->setData(0, Qt::UserRole, path);
-                    entry->setData(1, Qt::UserRole, line - 1);
-                    ++shown;
+            qsizetype lineStart = 0;
+            qsizetype lineEnd = decoded.indexOf('\n');
+            int line = 0;
+            while (matches.hasNext() && totalMatches < 3000) {
+                const auto match = matches.next();
+                if (!match.capturedLength()) continue;
+                const auto start = match.capturedStart();
+                while (lineEnd >= 0 && lineEnd < start) {
+                    lineStart = lineEnd + 1;
+                    lineEnd = decoded.indexOf('\n', lineStart);
+                    ++line;
                 }
-                start = end + 1;
+                const auto column = start - lineStart;
+                auto *entry = new QTreeWidgetItem(item, {
+                    QStringLiteral("%1:%2").arg(line + 1).arg(column + 1),
+                    match.captured().left(240), replacement.left(240)});
+                entry->setCheckState(0, Qt::Unchecked);
+                entry->setData(0, Qt::UserRole, path);
+                entry->setData(1, Qt::UserRole, line);
+                entry->setData(2, Qt::UserRole, int(column));
+                change.matches.append(Match{int(start), int(match.capturedLength()), entry});
+                ++totalMatches;
             }
-            bytesInPreview += original.size() + encoded.size();
-            changes.append(Change{path, original, encoded, item});
+            if (change.matches.isEmpty()) { delete item; continue; }
+            bytesInPreview += original.size() + decoded.size() * 2;
+            changes.append(std::move(change));
         }
         const bool more = files->hasNext();
-        if (more && examined < 15000 && changes.size() < 300 && bytesInPreview < 24 * 1024 * 1024) return;
+        if (more && examined < 15000 && changes.size() < 300 && totalMatches < 3000 && bytesInPreview < 24 * 1024 * 1024) return;
         scan.stop();
         files.reset();
         apply->setEnabled(!changes.isEmpty());
-        message->setText(tr("%1 matching files. Expand a file to preview up to 20 lines.").arg(changes.size()) +
+        message->setText(tr("%1 matches in %2 files. Check individual matches or their parent file.").arg(totalMatches).arg(changes.size()) +
             (more ? tr(" Search limit reached.") : QString()));
     });
     connect(rows, &QTreeWidget::itemActivated, &dialog, [&](QTreeWidgetItem *row) {
@@ -433,19 +505,19 @@ void Window::showProjectSearch() {
         if (path.isEmpty()) return;
         const int line = row->data(1, Qt::UserRole).toInt();
         openFile(path);
-        if (current() && current()->path == QFileInfo(path).canonicalFilePath()) navigatePosition(line, 0);
+        if (current() && current()->path == QFileInfo(path).canonicalFilePath()) navigatePosition(line, row->data(2, Qt::UserRole).toInt());
     });
     connect(apply, &QPushButton::clicked, &dialog, [&] {
-        const auto selected = std::count_if(changes.cbegin(), changes.cend(), [](const Change &change) {
-            return change.item->checkState(0) == Qt::Checked;
-        });
+        const auto checked = [](const Match &match) { return match.item->checkState(0) == Qt::Checked; };
+        int selected = 0;
+        for (const auto &change : changes) selected += int(std::count_if(change.matches.cbegin(), change.matches.cend(), checked));
         if (!selected) return;
         if (QMessageBox::question(&dialog, tr("Apply replacements"),
-            tr("Replace matching text in %1 checked files? Open files and files changed since preview will be skipped.").arg(selected))
+            tr("Replace %1 checked matches? Open files and files changed since preview will be skipped.").arg(selected))
             != QMessageBox::Yes) return;
         int replaced = 0, skipped = 0;
         for (const auto &change : changes) {
-            if (change.item->checkState(0) != Qt::Checked) continue;
+            if (!std::any_of(change.matches.cbegin(), change.matches.cend(), checked)) continue;
             const auto canonical = QFileInfo(change.path).canonicalFilePath();
             bool open = false;
             for (int i = 0; i < tabs.count(); ++i)
@@ -455,8 +527,13 @@ void Window::showProjectSearch() {
                 !original.open(QIODevice::ReadOnly) || original.size() != change.original.size() ||
                 original.readAll() != change.original) { ++skipped; continue; }
             original.close();
+            auto updated = change.decoded;
+            for (auto match = change.matches.crbegin(); match != change.matches.crend(); ++match)
+                if (checked(*match)) updated.replace(match->start, match->length, replacement);
+            auto encoded = updated.toUtf8();
+            if (change.original.startsWith("\xef\xbb\xbf")) encoded.prepend("\xef\xbb\xbf");
             QSaveFile target(change.path);
-            if (!target.open(QIODevice::WriteOnly) || target.write(change.updated) != change.updated.size() ||
+            if (!target.open(QIODevice::WriteOnly) || target.write(encoded) != encoded.size() ||
                 !target.commit()) { ++skipped; continue; }
             ++replaced;
         }
@@ -572,6 +649,8 @@ void Window::compareDocument(const QString &base) {
     layout->addWidget(split);
     QTextCursor oldCursor(left->document()), newCursor(right->document());
     QList<int> locations;
+    struct Hunk { int first, count; QStringList saved; };
+    QList<Hunk> hunks;
     qsizetype row = 0;
     const bool dark = palette().base().color().lightness() < 128;
     const auto line = [&](const QString &a, const QString &b, bool changed) {
@@ -580,8 +659,7 @@ void Window::compareDocument(const QString &base) {
         if (changed) {
             oldFormat.setBackground(QColor(dark ? "#49272c" : "#ffe2e4"));
             newFormat.setBackground(QColor(dark ? "#204432" : "#ddf5e4"));
-            if (!row || locations.isEmpty() || locations.last() != row - 1)
-                locations.append(int(row));
+
         }
         oldCursor.setBlockFormat(oldFormat);
         newCursor.setBlockFormat(newFormat);
@@ -591,6 +669,7 @@ void Window::compareDocument(const QString &base) {
     };
     for (int i = 0, j = 0; i < n || j < m;) {
         if (i < n && j < m && before[i] == after[j]) { line(before[i++], after[j++], false); continue; }
+        const int first = j;
         QStringList removed, added;
         while (i < n || j < m) {
             if (i < n && j < m && before[i] == after[j]) break;
@@ -598,6 +677,8 @@ void Window::compareDocument(const QString &base) {
                 added.append(after[j++]);
             else removed.append(before[i++]);
         }
+        locations.append(int(row));
+        hunks.append(Hunk{first, j - first, removed});
         for (qsizetype k = 0; k < qMax(removed.size(), added.size()); ++k)
             line(removed.value(k), added.value(k), true);
     }
@@ -627,9 +708,28 @@ void Window::compareDocument(const QString &base) {
     });
     layout->addWidget(buttons);
     int selected = -1;
+    auto *restore = buttons->addButton(tr("Restore Selected Change"), QDialogButtonBox::ActionRole);
+    restore->setEnabled(false);
+    connect(restore, &QPushButton::clicked, &dialog, [&] {
+        if (selected < 0 || selected >= hunks.size() || doc->source->isReadOnly() ||
+            doc->source->toPlainText() != currentText) return;
+        if (QMessageBox::question(&dialog, tr("Restore change"), tr("Replace this change in the editor using the comparison version?"))
+            != QMessageBox::Yes) return;
+        const auto &hunk = hunks.at(selected);
+        auto merged = after;
+        merged.remove(hunk.first, hunk.count);
+        for (qsizetype i = 0; i < hunk.saved.size(); ++i) merged.insert(hunk.first + i, hunk.saved.at(i));
+        auto cursor = doc->source->textCursor();
+        cursor.beginEditBlock();
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(merged.join('\n'));
+        cursor.endEditBlock();
+        dialog.accept();
+    });
     const auto jump = [&](int step) {
         if (locations.isEmpty()) return;
         selected = qBound(0, selected + step, int(locations.size()) - 1);
+        restore->setEnabled(!doc->source->isReadOnly());
         for (auto *view : {left, right}) {
             view->setTextCursor(QTextCursor(view->document()->findBlockByNumber(locations.at(selected))));
             view->centerCursor();

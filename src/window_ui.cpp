@@ -1,4 +1,6 @@
 #include "window.hpp"
+#include "toolbar_icons.hpp"
+#include <QActionGroup>
 
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -53,6 +55,9 @@ Window::Window() : outline(this) {
         tabs.setMovable(true);
         connect(&tabs, &QTabWidget::tabCloseRequested, this, [this](int index) { closeTab(index); });
         connect(&tabs, &QTabWidget::currentChanged, this, [this] {
+            if (pinnedSplit && current() && current() != pinnedSplit && !current()->splitTarget())
+                current()->splitCode(Qt::Horizontal, pinnedSplit);
+
             syncConsole();
             updateTitle();
             updateEditorStatus();
@@ -266,6 +271,13 @@ Window::Window() : outline(this) {
             symbols.clear();
             problems.clear();
         });
+        auto *gitMenu = menuBar()->addMenu(tr("&Git"));
+        gitMenu->addAction(tr("Project Status…"), this, [this] { showGit(); });
+        auto *tasks = work->addMenu(tr("Project Tasks"));
+        tasks->addAction(tr("Run"), this, [this] { runProjectTask(false); });
+        tasks->addAction(tr("Build"), this, [this] { runProjectTask(true); });
+        tasks->addAction(tr("Configure Run…"), this, [this] { runProjectTask(false, true); });
+        tasks->addAction(tr("Configure Build…"), this, [this] { runProjectTask(true, true); });
         auto *tools = menuBar()->addMenu(tr("&Terminal"));
 #ifdef Q_OS_WIN
         tools->addAction(tr("Open in Windows Terminal"), this, [this] {
@@ -282,6 +294,8 @@ Window::Window() : outline(this) {
         });
         tools->addAction(tr("Stop Task Command"), this, [this] { console.stop(); });
         tools->addAction(tr("Close Terminal"), this, [this] { terminal.closeAll(); terminalDock->hide(); });
+        development->addAction(tr("Find References"), QKeySequence("Shift+F12"), this, [this] { findReferences(); });
+        outline.references = [this](const QJsonArray &locations) { showReferences(locations); };
         addEditorMenus(file, edit, view, development, tools);
         auto *help = menuBar()->addMenu(tr("&Help"));
         help->addAction(tr("Project website"), this, [] {
@@ -324,41 +338,72 @@ Window::Window() : outline(this) {
         statusBar()->addWidget(panelStrip);
         statusBar()->addPermanentWidget(&editorStatus);
         addDocument({}, {});
+        console.openDiagnostic = [this](const QString &file, int line, int column) {
+            const auto path = QFileInfo(QDir(console.directory).absoluteFilePath(file)).canonicalFilePath();
+            if (path.isEmpty()) return;
+            openFile(path);
+            if (current() && current()->path == path) navigatePosition(line - 1, qMax(0, column - 1));
+        };
         auto *panels = addToolBar(tr("Editor Toolbar"));
         panels->setObjectName("PanelShortcuts");
         panels->setMovable(true);
         panels->setToolButtonStyle(Qt::ToolButtonIconOnly);
         view->addAction(panels->toggleViewAction());
-        const auto addTool = [panels, this](QStyle::StandardPixmap icon, const QString &label, auto action) {
-            auto *tool = panels->addAction(style()->standardIcon(icon), label, this, action);
+        auto *toolbarMenu = view->addMenu(tr("Toolbar Appearance"));
+        auto *labels = toolbarMenu->addAction(tr("Show icon names"));
+        labels->setCheckable(true);
+        labels->setChecked(QSettings().value("toolbar/labels", false).toBool());
+        connect(labels, &QAction::toggled, panels, [panels](bool enabled) {
+            QSettings().setValue("toolbar/labels", enabled);
+            panels->setToolButtonStyle(enabled ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
+        });
+        panels->setToolButtonStyle(labels->isChecked() ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
+        auto *sizes = new QActionGroup(toolbarMenu);
+        const int iconSize = QSettings().value("toolbar/iconSize", 18).toInt();
+        panels->setIconSize(QSize(iconSize, iconSize));
+        for (const auto &[label, size] : QList<QPair<QString, int>>{{tr("Compact"), 18}, {tr("Large"), 24}, {tr("X-Large"), 32}}) {
+            auto *action = toolbarMenu->addAction(label);
+            sizes->addAction(action);
+            action->setCheckable(true);
+            action->setChecked(size == iconSize);
+            connect(action, &QAction::triggered, panels, [panels, size] {
+                panels->setIconSize(QSize(size, size));
+                QSettings().setValue("toolbar/iconSize", size);
+            });
+        }
+        const auto addTool = [panels, this](ToolGlyph glyph, const QString &label, auto action) {
+            auto *tool = panels->addAction(toolbarIcon(glyph, palette().color(QPalette::WindowText)), label, this, action);
+            connect(qApp, &QApplication::paletteChanged, tool, [tool, glyph](const QPalette &colors) {
+                tool->setIcon(toolbarIcon(glyph, colors.color(QPalette::WindowText)));
+            });
             tool->setToolTip(label);
         };
-        addTool(QStyle::SP_FileIcon, tr("New file"), [this] { newWorkspaceFile(); });
-        addTool(QStyle::SP_DialogOpenButton, tr("Open file"), [this] {
+        addTool(ToolGlyph::New, tr("New file"), [this] { newWorkspaceFile(); });
+        addTool(ToolGlyph::Open, tr("Open file"), [this] {
             const auto path = QFileDialog::getOpenFileName(this, tr("Open File"), activeRoot);
             if (!path.isEmpty()) openFile(path);
         });
-        addTool(QStyle::SP_DialogSaveButton, tr("Save"), [this] {
+        addTool(ToolGlyph::Save, tr("Save"), [this] {
             if (current()) save(current()->focusedDocument());
         });
         panels->addSeparator();
-        addTool(QStyle::SP_ArrowBack, tr("Undo"), [this] { if (current()) current()->replay(false); });
-        addTool(QStyle::SP_ArrowForward, tr("Redo"), [this] { if (current()) current()->replay(true); });
-        addTool(QStyle::SP_FileDialogContentsView, tr("Search workspace"), [this] { quickOpen(false, {}, true); });
-        addTool(QStyle::SP_FileDialogListView, tr("Compare with last saved"), [this] { compareDocument("saved"); });
+        addTool(ToolGlyph::Undo, tr("Undo"), [this] { if (current()) current()->replay(false); });
+        addTool(ToolGlyph::Redo, tr("Redo"), [this] { if (current()) current()->replay(true); });
+        addTool(ToolGlyph::Search, tr("Search workspace"), [this] { quickOpen(false, {}, true); });
+        addTool(ToolGlyph::Compare, tr("Compare with last saved"), [this] { compareDocument("saved"); });
         panels->addSeparator();
-        addTool(QStyle::SP_FileDialogDetailedView, tr("Preferences"), [this] { preferences(); });
-        addTool(QStyle::SP_DirIcon, tr("Code Explorer"), [this, symbolsDock] {
+        addTool(ToolGlyph::Settings, tr("Preferences"), [this] { preferences(); });
+        addTool(ToolGlyph::Tree, tr("Code Explorer"), [this, symbolsDock] {
             symbolsDock->show();
             symbolsDock->raise();
             if (!outline.running()) statusBar()->showMessage(
                 tr("Open a saved source file and select Development > Start language server."), 7000);
         });
-        addTool(QStyle::SP_MessageBoxWarning, tr("Problems"), [problemsDock] {
+        addTool(ToolGlyph::Warning, tr("Problems"), [problemsDock] {
             problemsDock->show();
             problemsDock->raise();
         });
-        addTool(QStyle::SP_ComputerIcon, tr("Terminal"), [this] { showTerminal(); });
+        addTool(ToolGlyph::Terminal, tr("Terminal"), [this] { showTerminal(); });
         const auto resetPanels = [this, symbolsDock, problemsDock] {
             restoreState(defaultLayout, 1);
             symbolsDock->show();
@@ -425,20 +470,29 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     split->addAction(tr("Side by side"), this, [this] { if (current()) current()->splitCode(Qt::Horizontal); });
     split->addAction(tr("Above and below"), this, [this] { if (current()) current()->splitCode(Qt::Vertical); });
     split->addAction(tr("Open another file in split…"), this, [this] { splitWithFile(); });
+    split->addAction(tr("Pin split file"), this, [this] {
+        if (current() && current()->splitTarget() && current()->splitTarget() != current()) {
+            pinnedSplit = current()->splitTarget();
+            statusBar()->showMessage(tr("Pinned %1 in new split views.").arg(QFileInfo(pinnedSplit->path).fileName()), 4000);
+        }
+    });
+    split->addAction(tr("Unpin split file"), this, [this] { pinnedSplit.clear(); });
     split->addAction(tr("Close split"), this, [this] { if (current()) current()->closeCodeSplit(); });
     auto *compare = file->addMenu(tr("Compare"));
     compare->addAction(tr("With last saved"), this, [this] { compareDocument("saved"); });
     compare->addAction(tr("With Git HEAD"), this, [this] { compareDocument("head"); });
     compare->addAction(tr("With another file…"), this, [this] { compareDocument("file"); });
     file->addAction(tr("New Workspace File…"), this, [this] { newWorkspaceFile(); });
-    auto *palette = menuBar()->addAction(tr("Command Palette…"), this, [this] { quickOpen(true); });
+    auto *palette = new QAction(tr("Command Palette…"), this);
+    connect(palette, &QAction::triggered, this, [this] { quickOpen(true); });
     palette->setShortcuts({QKeySequence("Ctrl+Shift+B"), QKeySequence("Ctrl+Shift+P")});
-    palette->setIcon(style()->standardIcon(QStyle::SP_CommandLink));
+
     auto *corner = new QWidget(&tabs);
     auto *buttons = new QHBoxLayout(corner);
     buttons->setContentsMargins(2, 0, 2, 0);
     auto *commands = new QToolButton(corner);
-    commands->setDefaultAction(palette);
+    commands->setIcon(toolbarIcon(ToolGlyph::Search, this->palette().color(QPalette::WindowText)));
+    connect(commands, &QToolButton::clicked, palette, &QAction::trigger);
     commands->setToolTip(tr("Command Palette (Ctrl+Shift+B)"));
     commands->setToolButtonStyle(Qt::ToolButtonIconOnly);
     buttons->addWidget(commands);
@@ -452,7 +506,9 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     auto *search = new QLineEdit(menuBar());
     search->setPlaceholderText(tr("Search files and text…"));
     search->setAccessibleName(tr("Search files and text in workspace"));
-    search->setMaximumWidth(320);
+    search->setMinimumWidth(340);
+    search->setMaximumWidth(480);
+    search->setMinimumHeight(30);
     search->setClearButtonEnabled(true);
     const auto launchSearch = [this, search] {
         quickOpen(false, search->text(), true);
@@ -520,6 +576,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         });
         auto *go = new QMenu(tr("&Go"), this);
         menuBar()->insertMenu(lsp->menuAction(), go);
+        go->addAction(palette);
         go->addAction(tr("Quick Open…"), QKeySequence("Ctrl+P"), this, [this] { quickOpen(); });
         go->addAction(tr("Go to Line…"), QKeySequence("Ctrl+G"), this, [this] {
             auto *doc = current();

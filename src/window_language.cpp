@@ -1,5 +1,6 @@
 #include "window.hpp"
 
+#include <QDockWidget>
 #include <functional>
 #include <memory>
 #include <QSettings>
@@ -251,3 +252,40 @@ void Window::navigatePosition(int line, int column) {
         doc->source->centerCursor();
         doc->source->setFocus();
     }
+
+void Window::findReferences() {
+    const auto *doc = current();
+    if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+    if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer();
+    const auto cursor = doc->source->textCursor();
+    if (!outline.requestReferences(cursor.blockNumber(), cursor.positionInBlock()))
+        statusBar()->showMessage(tr("Wait for the language server, then try again."), 4000);
+}
+
+void Window::showReferences(const QJsonArray &locations) {
+    auto *view = new QListWidget;
+    auto *panel = dock(tr("References"), view, Qt::BottomDockWidgetArea);
+    panel->setAttribute(Qt::WA_DeleteOnClose);
+    for (const auto &entry : locations) {
+        const auto location = entry.toObject();
+        const auto uri = QUrl(location.value("uri").toString());
+        if (!uri.isLocalFile()) continue;
+        const auto start = location.value("range").toObject().value("start").toObject();
+        const int line = start.value("line").toInt();
+        const int column = start.value("character").toInt();
+        auto *row = new QListWidgetItem(QStringLiteral("%1:%2:%3").arg(uri.toLocalFile()).arg(line + 1).arg(column + 1), view);
+        row->setData(Qt::UserRole, uri.toLocalFile());
+        row->setData(Qt::UserRole + 1, line);
+        row->setData(Qt::UserRole + 2, column);
+    }
+    if (!view->count()) view->addItem(tr("No references returned by the language server."));
+    connect(view, &QListWidget::itemActivated, this, [this](QListWidgetItem *row) {
+        const auto path = row->data(Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        openFile(path);
+        if (current() && current()->path == QFileInfo(path).canonicalFilePath())
+            navigatePosition(row->data(Qt::UserRole + 1).toInt(), row->data(Qt::UserRole + 2).toInt());
+    });
+    panel->show();
+    panel->raise();
+}

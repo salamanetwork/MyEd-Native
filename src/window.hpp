@@ -44,6 +44,7 @@ protected:
 
 private:
     QTabWidget tabs;
+    QPointer<Document> pinnedSplit;
     QTreeView tree;
     QFileSystemModel model;
     QListWidget projectsView;
@@ -88,6 +89,12 @@ private:
     void selectSyntax(const QString &language);
     void importSyntax();
     void transformSelection(const std::function<QString(QString)> &transform);
+    void showGit();
+    void findReferences();
+    void showReferences(const QJsonArray &locations);
+    void checkpoint(Document *doc);
+    void recoverDocuments();
+    void runProjectTask(bool build, bool configure = false);
     void quickOpen(bool palette = false, const QString &initial = {}, bool searchContents = false);
     QPointer<QDialog> quickPopup;
     void compareDocument(const QString &base);

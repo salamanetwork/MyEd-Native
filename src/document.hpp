@@ -121,6 +121,8 @@ public:
     QString language;
     QTimer previewRefresh;
     QString path;
+    QString recoveryPath;
+    QTimer recoveryTimer;
     QByteArray lineEnding = "\n";
     bool utf8Bom = false;
     Editor *source;

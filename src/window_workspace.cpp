@@ -21,6 +21,8 @@
 #include <QSaveFile>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QUuid>
+#include <QStandardPaths>
 
 void Window::restoreLayout() {
         QSettings settings;
@@ -59,6 +61,7 @@ void Window::restoreSession() {
         }
         const int index = settings.value("activeTab", 0).toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
+        recoverDocuments();
     }
 
 void Window::closeFolder() {
@@ -145,6 +148,10 @@ void Window::closeEvent(QCloseEvent *event) {
             savedPaths.append(doc->path);
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
+        }
+        for (int i = 0; i < tabs.count(); ++i) {
+            const auto *doc = static_cast<Document *>(tabs.widget(i));
+            if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
         settings.setValue("files", savedPaths);
         settings.setValue("editorSplits", splits);
@@ -328,3 +335,41 @@ void Window::updateContext() {
         statusBar()->showMessage(activeRoot);
         indexWorkspace();
     }
+
+static QDir recoveryFolder() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/recovery");
+}
+
+void Window::checkpoint(Document *doc) {
+    if (!doc->source->document()->isModified()) return;
+    const auto text = doc->source->toPlainText();
+    if (text.size() > 2 * 1024 * 1024) return;
+    const auto folder = recoveryFolder();
+    if (!QDir().mkpath(folder.absolutePath())) return;
+    if (doc->recoveryPath.isEmpty())
+        doc->recoveryPath = folder.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json");
+    const auto bytes = QJsonDocument(QJsonObject{{"path", doc->path}, {"text", text}}).toJson(QJsonDocument::Compact);
+    QSaveFile output(doc->recoveryPath);
+    if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size()) output.commit();
+}
+
+void Window::recoverDocuments() {
+    const auto folder = recoveryFolder();
+    const auto paths = folder.entryList({"*.json"}, QDir::Files | QDir::NoSymLinks);
+    if (paths.isEmpty()) return;
+    if (QMessageBox::question(this, tr("Restore unsaved work"),
+        tr("Open available recovery snapshots as unsaved copies?")) != QMessageBox::Yes) return;
+    for (const auto &name : paths.mid(0, 30)) {
+        const auto file = folder.filePath(name);
+        QFile input(file);
+        if (!input.open(QIODevice::ReadOnly) || input.size() > 16 * 1024 * 1024) continue;
+        const auto data = QJsonDocument::fromJson(input.readAll()).object();
+        if (!data.value("text").isString()) continue;
+        addDocument({}, data.value("text").toString());
+        auto *doc = current();
+        doc->recoveryPath = file;
+        doc->source->document()->setModified(true);
+        const auto original = QFileInfo(data.value("path").toString()).fileName();
+        if (!original.isEmpty()) tabs.setTabText(tabs.currentIndex(), tr("Recovered %1*").arg(original));
+    }
+}
