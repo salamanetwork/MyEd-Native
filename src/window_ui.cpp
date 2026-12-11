@@ -4,7 +4,13 @@
 #include <QKeySequenceEdit>
 #include <QCursor>
 #include <QScreen>
-#include <QFrame>
+#include <QStylePainter>
+#include <QStyleOptionToolButton>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QMouseEvent>
 
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -94,7 +100,7 @@ Window::Window() : outline(this) {
         connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); filterSymbols(); };
         problems.setHeaderLabels({tr("Severity"), tr("Line"), tr("Message")});
-        auto *problemsDock = dock(tr("Problems"), &problems, Qt::BottomDockWidgetArea);
+        auto *problemsDock = dock(tr("Problems"), &problems, Qt::RightDockWidgetArea);
         problemsDock->setObjectName("Problems");
         problemsDock->hide();
         connect(&problems, &QTreeWidget::itemActivated, this,
@@ -131,8 +137,8 @@ Window::Window() : outline(this) {
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
 
         connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
-        terminalDock = dock(tr("Terminal"), &terminal, Qt::BottomDockWidgetArea);
-        auto *consoleDock = dock(tr("Task Console"), &console, Qt::BottomDockWidgetArea);
+        terminalDock = dock(tr("Terminal"), &terminal, Qt::RightDockWidgetArea);
+        auto *consoleDock = dock(tr("Task Console"), &console, Qt::RightDockWidgetArea);
         consoleDock->setObjectName("TaskConsole");
         consoleDock->hide();
         terminalDock->setObjectName("Terminal");
@@ -336,10 +342,6 @@ Window::Window() : outline(this) {
             auto *toggle = panel->toggleViewAction();
             toggle->setShortcut(QKeySequence(QString("Alt+Shift+%1").arg(i + 1)));
             dockMenu->addAction(toggle);
-            auto *restore = new QToolButton(panelStrip);
-            restore->setDefaultAction(toggle);
-            restore->setToolButtonStyle(Qt::ToolButtonTextOnly);
-            stripLayout->addWidget(restore);
             dockMenu->addAction(tr("Collapse %1").arg(panel->windowTitle()), panel, &QWidget::hide);
         }
         auto *restoreMenu = new QToolButton(panelStrip);
@@ -423,7 +425,7 @@ Window::Window() : outline(this) {
             problemsDock->show();
             terminalDock->show();
         };
-        auto *hoverPanels = dockMenu->addAction(tr("Reveal Auto Hide Panels on Hover"));
+        auto *hoverPanels = dockMenu->addAction(tr("Preview Sidebar Panels on Hover"));
         hoverPanels->setCheckable(true);
         hoverPanels->setChecked(QSettings().value("panels/hover", true).toBool());
         connect(hoverPanels, &QAction::toggled, this, [](bool on) { QSettings().setValue("panels/hover", on); });
@@ -498,9 +500,13 @@ Window::Window() : outline(this) {
                 for (auto *panel : dockPanels) panel->hide();
                 panels->hide();
                 panelStrip->hide();
+                for (auto *rail : findChildren<QToolBar *>())
+                    if (rail->objectName().startsWith("MyEdPanelRail")) rail->hide();
             } else {
                 restoreState(*beforeFocus, 1);
                 panelStrip->show();
+                for (auto *rail : findChildren<QToolBar *>())
+                    if (rail->objectName().startsWith("MyEdPanelRail")) rail->show();
             }
             if (current()) current()->focusedEditor()->setFocus();
         });
@@ -517,6 +523,9 @@ Window::Window() : outline(this) {
         connect(&tabs, &QTabWidget::currentChanged, this, refreshWhitespace);
         view->addAction(tr("Show development panels"), this, resetPanels);
         configureShortcuts(false);
+        for (auto *panel : dockPanels) panel->hide();
+        folders->show();
+        symbolsDock->show();
         defaultLayout = saveState(1);
         applyStyle();
         applyAppearance();
@@ -666,6 +675,8 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             }
         });
         file->addAction(tr("Restore Last Session"), this, [this] { restoreSession(true); });
+        file->addAction(tr("Save Named Session…"), this, [this] { namedSession(true); });
+        file->addAction(tr("Open Named Session…"), this, [this] { namedSession(false); });
         file->addAction(tr("Document History…"), this, [this] {
             if (current()) QMessageBox::information(this, tr("Document History"),
                 current()->focusedDocument()->trail.join('\n'));
@@ -887,6 +898,69 @@ void Window::showAbout() {
         dialog.exec();
     }
 
+namespace {
+class SidebarTab final : public QToolButton {
+public:
+    explicit SidebarTab(QWidget *parent) : QToolButton(parent) { setAcceptDrops(true); }
+    QSize sizeHint() const override { return QToolButton::sizeHint().transposed(); }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+    bool left = true;
+    std::function<void()> entered;
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) dragOrigin = event->position().toPoint();
+        QToolButton::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!(event->buttons() & Qt::LeftButton) ||
+            (event->position().toPoint() - dragOrigin).manhattanLength() < QApplication::startDragDistance()) {
+            QToolButton::mouseMoveEvent(event);
+            return;
+        }
+        setDown(false);
+        auto *drag = new QDrag(this);
+        auto *mime = new QMimeData;
+        mime->setData("application/x-myed-sidebar-tab", {});
+        drag->setMimeData(mime);
+        drag->exec(Qt::MoveAction);
+        drag->deleteLater();
+    }
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if (canMove(event->source(), event->mimeData())) event->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *event) override {
+        if (!canMove(event->source(), event->mimeData())) return;
+        auto *source = static_cast<SidebarTab *>(event->source());
+        auto *layout = static_cast<QBoxLayout *>(parentWidget()->layout());
+        const int target = layout->indexOf(this);
+        layout->removeWidget(source);
+        layout->insertWidget(target, source);
+        event->acceptProposedAction();
+    }
+    void enterEvent(QEnterEvent *event) override {
+        QToolButton::enterEvent(event);
+        if (entered) entered();
+    }
+    void paintEvent(QPaintEvent *) override {
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        option.rect = QRect(0, 0, height(), width());
+        QStylePainter painter(this);
+        painter.translate(left ? 0 : width(), left ? height() : 0);
+        painter.rotate(left ? -90 : 90);
+        painter.drawComplexControl(QStyle::CC_ToolButton, option);
+    }
+private:
+    QPoint dragOrigin;
+    bool canMove(QObject *source, const QMimeData *mime) const {
+        auto *tab = dynamic_cast<SidebarTab *>(source);
+        return tab && tab != this && tab->parentWidget() == parentWidget() &&
+               mime->hasFormat("application/x-myed-sidebar-tab");
+    }
+
+};
+}
+
 QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidgetArea area) {
     auto *panel = new QDockWidget(title, this);
     panel->setWidget(content);
@@ -915,22 +989,21 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     row->addWidget(dismiss);
     panel->setTitleBarWidget(bar);
 
-    auto *overlay = new QFrame(centralWidget());
-    overlay->setObjectName("MyEdPanelOverlay");
-    overlay->setFrameShape(QFrame::StyledPanel);
-    overlay->setAutoFillBackground(true);
-    auto *overlayLayout = new QVBoxLayout(overlay);
-    overlayLayout->setContentsMargins(1, 1, 1, 1);
-    overlayLayout->setSpacing(0);
-    overlay->hide();
-
-    struct PanelState { Qt::DockWidgetArea area; bool autoHide = false, held = false; };
+    panel->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    struct PanelState {
+        Qt::DockWidgetArea area;
+        bool automatic = false;
+        QPointer<QDockWidget> previous;
+    };
     auto state = std::make_shared<PanelState>(PanelState{area});
-    auto *tab = button(this, title, tr("Reveal %1").arg(title));
+    auto *tab = new SidebarTab(this);
+    tab->setText(title);
+    tab->setToolTip(tr("Show %1").arg(title));
+    tab->setAccessibleName(title);
     tab->setObjectName("MyEdPanelTab");
-    tab->hide();
-    auto *timer = new QTimer(panel);
-    timer->setInterval(90);
+    tab->setCheckable(true);
+    tab->setAutoRaise(true);
+
     const auto railFor = [this](Qt::DockWidgetArea edge) {
         const auto name = QStringLiteral("MyEdPanelRail%1").arg(int(edge));
         if (auto *existing = findChild<QToolBar *>(name)) return existing;
@@ -938,146 +1011,150 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         rail->setObjectName(name);
         rail->setMovable(false);
         rail->setFloatable(false);
-        const auto area = edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea
-            : edge == Qt::RightDockWidgetArea ? Qt::RightToolBarArea
-            : edge == Qt::TopDockWidgetArea ? Qt::TopToolBarArea : Qt::BottomToolBarArea;
-        const bool vertical = edge == Qt::LeftDockWidgetArea || edge == Qt::RightDockWidgetArea;
+        rail->setAllowedAreas(edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea : Qt::RightToolBarArea);
         auto *buttons = new QWidget(rail);
         buttons->setObjectName("MyEdPanelRailButtons");
-        auto *layout = new QBoxLayout(vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, buttons);
-        layout->setContentsMargins(2, 2, 2, 2);
-        layout->setSpacing(2);
+        auto *layout = new QVBoxLayout(buttons);
+        layout->setContentsMargins(1, 2, 1, 2);
+        layout->setSpacing(1);
         rail->addWidget(buttons);
-        addToolBar(area, rail);
-        rail->hide();
+        addToolBar(edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea : Qt::RightToolBarArea, rail);
         return rail;
     };
-    const auto showOverlay = [this, overlay, state] {
-        auto *editor = centralWidget();
-        if (!editor || !isVisible() || isMinimized()) return;
-        for (auto *other : editor->findChildren<QFrame *>("MyEdPanelOverlay", Qt::FindDirectChildrenOnly))
-            if (other != overlay) other->hide();
-        const bool vertical = state->area == Qt::LeftDockWidgetArea || state->area == Qt::RightDockWidgetArea;
-        const int width = vertical ? qMin(editor->width(), 440) : editor->width();
-        const int height = vertical ? editor->height() : qMin(editor->height(), 300);
-        overlay->setGeometry(state->area == Qt::RightDockWidgetArea ? editor->width() - width : 0,
-            state->area == Qt::BottomDockWidgetArea ? editor->height() - height : 0, width, height);
-        overlay->show();
-        overlay->raise();
+    const auto moveTab = [tab, railFor](Qt::DockWidgetArea edge) {
+        auto *buttons = railFor(edge)->findChild<QWidget *>("MyEdPanelRailButtons");
+        buttons->layout()->addWidget(tab);
+        tab->left = edge == Qt::LeftDockWidgetArea;
+        tab->show();
+        tab->update();
     };
+    moveTab(area);
+
+    const auto peers = [this, panel, state] {
+        QList<QDockWidget *> visible;
+        for (auto *other : findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly))
+            if (other != panel && !other->isFloating() && other->isVisible() &&
+                dockWidgetArea(other) == state->area) visible.append(other);
+        return visible;
+    };
+    const auto showPanel = [this, panel, peers, state](bool temporary) {
+        if (isMinimized()) return;
+        if (panel->isFloating()) { if (!temporary) { panel->show(); panel->raise(); } return; }
+        const auto others = peers();
+        const auto widthKey = QStringLiteral("panels/sidebarWidth/%1").arg(int(state->area));
+        QSettings settings;
+        const int width = others.isEmpty() ? settings.value(widthKey, 280).toInt() : others.first()->width();
+        if (!others.isEmpty()) {
+            settings.setValue(widthKey, width);
+            if (temporary && !state->previous) state->previous = others.first();
+        }
+        for (auto *other : others) other->hide();
+        panel->show();
+        resizeDocks({panel}, {qBound(145, width, qMax(145, this->width() / 2))}, Qt::Horizontal);
+    };
+
+    auto *timer = new QTimer(panel);
+    timer->setInterval(90);
     auto leaveTicks = std::make_shared<int>(0);
-    connect(timer, &QTimer::timeout, panel, [this, overlay, tab, state, showOverlay, leaveTicks] {
-        if (isMinimized() || !isVisible()) { overlay->hide(); state->held = false; return; }
-        if (tab->underMouse() && !overlay->isVisible() && QSettings().value("panels/hover", true).toBool()) {
-            state->held = false;
-            showOverlay();
+    const auto stopPreview = [panel, state, timer] {
+        if (!timer->isActive()) return;
+        timer->stop();
+        auto previous = state->previous;
+        state->previous.clear();
+        if (!panel->isVisible()) return;
+        panel->hide();
+        if (previous && !previous->isFloating()) previous->show();
+    };
+    connect(timer, &QTimer::timeout, panel, [this, panel, tab, state, timer, leaveTicks, stopPreview] {
+        if (isMinimized() || !isVisible() || !panel->isVisible()) {
+            state->previous.clear();
+            timer->stop();
+            return;
         }
-        if (!overlay->isVisible() || state->held || tab->underMouse() || overlay->underMouse()) {
-            *leaveTicks = 0;
-        } else if (++*leaveTicks >= 4) {
-            overlay->hide();
-        }
+        if (tab->underMouse() || panel->underMouse()) *leaveTicks = 0;
+        else if (++*leaveTicks >= 4) stopPreview();
     });
-    connect(tab, &QToolButton::clicked, panel, [overlay, state, showOverlay, content] {
-        if (overlay->isVisible() && state->held) { state->held = false; overlay->hide(); return; }
-        state->held = true;
-        showOverlay();
+    tab->entered = [panel, state, showPanel, timer, leaveTicks] {
+        if (!QSettings().value("panels/hover", true).toBool() || panel->isFloating() || panel->isVisible()) return;
+        state->previous.clear();
+        showPanel(true);
+        if (panel->isVisible()) { *leaveTicks = 0; timer->start(); }
+    };
+    connect(tab, &QToolButton::clicked, panel, [panel, tab, state, timer, showPanel, content] {
+        if (timer->isActive()) {
+            timer->stop();
+            state->previous.clear();
+        }
+        showPanel(false);
+        tab->setChecked(panel->isVisible());
         content->setFocus();
     });
-
-    const auto pinPanel = [this, panel, bar, pin, tab, timer, state, overlay, content, railFor] {
-        timer->stop();
-        overlay->hide();
-        state->autoHide = false;
-        state->held = false;
-        if (tab->parentWidget() != this) {
-            auto *rail = railFor(state->area);
-            auto *layout = tab->parentWidget()->layout();
-            layout->removeWidget(tab);
-            tab->hide();
-            tab->setParent(this);
-            if (!layout->count()) rail->hide();
-        }
-        content->setParent(panel);
-        bar->setParent(panel);
-        panel->setWidget(content);
-        panel->setTitleBarWidget(bar);
-        panel->setFloating(false);
-        addDockWidget(state->area, panel);
-        pin->setText(QStringLiteral("−"));
-        pin->setToolTip(tr("Auto Hide"));
-        pin->setAccessibleName(tr("Auto Hide"));
-        bar->show();
-        content->show();
-        panel->show();
+    const auto updatePin = [panel, pin, state] {
+        pin->setText(state->automatic ? QStringLiteral("⊙") : QStringLiteral("−"));
+        pin->setToolTip(state->automatic ? tr("Pin Panel") : tr("Auto Hide"));
+        pin->setAccessibleName(pin->toolTip());
+        panel->setProperty("myedAutoHide", state->automatic);
     };
-    connect(pin, &QToolButton::clicked, panel,
-        [this, panel, bar, pin, tab, timer, state, overlayLayout, content, railFor, pinPanel] {
-        if (state->autoHide) { pinPanel(); return; }
-        if (dockWidgetArea(panel) != Qt::NoDockWidgetArea) state->area = dockWidgetArea(panel);
-        state->autoHide = true;
-        panel->hide();
-        if (panel->isFloating()) {
-            panel->setFloating(false);
+    const auto movePanel = [this, panel, state, moveTab](Qt::DockWidgetArea edge) {
+        state->area = edge;
+        panel->setFloating(false);
+        addDockWidget(edge, panel);
+        moveTab(edge);
+    };
+    connect(panel, &QDockWidget::dockLocationChanged, panel, [state, moveTab](Qt::DockWidgetArea edge) {
+        if (edge != Qt::LeftDockWidgetArea && edge != Qt::RightDockWidgetArea) return;
+        state->area = edge;
+        moveTab(edge);
+    });
+    connect(pin, &QToolButton::clicked, panel, [panel, state, timer, updatePin, showPanel, stopPreview] {
+        if (state->automatic) {
+            state->automatic = false;
+            state->previous.clear();
+            timer->stop();
+            showPanel(false);
+        } else {
+            state->automatic = true;
+            if (panel->isFloating()) panel->setFloating(false);
+            stopPreview();
             panel->hide();
         }
-        panel->setTitleBarWidget(nullptr);
-        panel->setWidget(nullptr);
-        overlayLayout->addWidget(bar);
-        overlayLayout->addWidget(content, 1);
-        bar->show();
-        content->show();
-        auto *rail = railFor(state->area);
-        auto *buttons = rail->findChild<QWidget *>("MyEdPanelRailButtons");
-        buttons->layout()->addWidget(tab);
-        rail->show();
-        tab->show();
-        pin->setText(QStringLiteral("⊙"));
-        pin->setToolTip(tr("Pin Panel"));
-        pin->setAccessibleName(tr("Pin Panel"));
-        timer->start();
+        updatePin();
     });
     auto *resetPanel = new QAction(panel);
     resetPanel->setObjectName("MyEdResetPanel");
-    connect(resetPanel, &QAction::triggered, panel, [state, area, pinPanel] {
-        if (state->autoHide && state->area != area) pinPanel();
-        state->area = area;
-        pinPanel();
+    connect(resetPanel, &QAction::triggered, panel, [panel, state, area, movePanel, updatePin, stopPreview] {
+        stopPreview();
+        state->automatic = false;
+        movePanel(area);
+        updatePin();
+        panel->hide();
     });
     auto *edges = new QMenu(tab);
-    for (const auto &[name, edge] : QList<QPair<QString, Qt::DockWidgetArea>>{
-        {tr("Left"), Qt::LeftDockWidgetArea}, {tr("Right"), Qt::RightDockWidgetArea},
-        {tr("Bottom"), Qt::BottomDockWidgetArea}, {tr("Top"), Qt::TopDockWidgetArea}}) {
-        edges->addAction(name, panel, [this, panel, pin, state, pinPanel, edge] {
-            const bool autoHide = state->autoHide;
-            if (autoHide) pinPanel();
-            state->area = edge;
-            panel->setFloating(false);
-            addDockWidget(edge, panel);
-            if (autoHide) pin->click();
-        });
-    }
+    edges->addAction(tr("Move to Left Sidebar"), panel, [movePanel, showPanel, stopPreview] {
+        stopPreview(); movePanel(Qt::LeftDockWidgetArea); showPanel(false);
+    });
+    edges->addAction(tr("Move to Right Sidebar"), panel, [movePanel, showPanel, stopPreview] {
+        stopPreview(); movePanel(Qt::RightDockWidgetArea); showPanel(false);
+    });
     for (auto *target : {static_cast<QWidget *>(tab), bar}) {
         target->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(target, &QWidget::customContextMenuRequested, edges,
             [target, edges](const QPoint &point) { edges->popup(target->mapToGlobal(point)); });
     }
-    connect(floating, &QToolButton::clicked, panel, [panel, state, pinPanel] {
-        if (state->autoHide) pinPanel();
-        panel->setFloating(!panel->isFloating());
+    connect(floating, &QToolButton::clicked, panel, [panel, state, timer, updatePin, showPanel] {
+        const bool wasFloating = panel->isFloating();
+        timer->stop();
+        state->previous.clear();
+        state->automatic = false;
+        updatePin();
+        panel->setFloating(!wasFloating);
+        showPanel(false);
     });
-    connect(dismiss, &QToolButton::clicked, panel, [panel, state, pinPanel] {
-        if (state->autoHide) pinPanel();
-        panel->hide();
-    });
-    connect(panel, &QDockWidget::visibilityChanged, panel, [panel, state, showOverlay](bool visible) {
-        if (!visible || !state->autoHide) return;
-        QTimer::singleShot(0, panel, [panel, state, showOverlay] {
-            if (!state->autoHide || !panel->isVisible()) return;
-            panel->hide();
-            state->held = true;
-            showOverlay();
-        });
+    connect(dismiss, &QToolButton::clicked, panel, [panel, stopPreview] { stopPreview(); panel->hide(); });
+    connect(panel, &QDockWidget::visibilityChanged, panel, [tab, peers, panel](bool visible) {
+        tab->setChecked(visible);
+        if (!visible || panel->isFloating()) return;
+        for (auto *other : peers()) other->hide();
     });
     const auto keepOnScreen = [this, panel] {
         if (!panel->isFloating() || !screen()) return;

@@ -147,6 +147,9 @@ private:
     static Project readProject(const QString &path);
     void setProjects(const QList<Project> &next, int row = -1);
     void updateContext();
+    QVariantMap captureEditors() const;
+    void restoreEditors(const QVariantMap &state);
+    void namedSession(bool save);
     void showTerminal();
     void syncConsole();
     void problem(const QString &message);

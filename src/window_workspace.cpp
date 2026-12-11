@@ -27,7 +27,7 @@
 void Window::restoreLayout() {
         QSettings settings;
         restoreGeometry(settings.value("geometry").toByteArray());
-        if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
+        if (!restoreState(settings.value("dockStateSidebars").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
 void Window::restoreSession(bool manual) {
@@ -57,10 +57,19 @@ void Window::restoreSession(bool manual) {
         const auto editorSetting = [&](const QString &key) {
             return session.isEmpty() ? settings.value(key) : session.value(key);
         };
-        const auto splits = editorSetting("editorSplits").toMap();
-        const auto positions = editorSetting("editorPositions").toMap();
-        const auto pinnedTabs = editorSetting("pinnedTabs").toStringList();
-        for (const auto &file : editorSetting("files").toStringList())
+        QVariantMap editorState;
+        for (const auto &key : {QStringLiteral("files"), QStringLiteral("editorSplits"), QStringLiteral("editorPositions"),
+                                QStringLiteral("pinnedTabs"), QStringLiteral("pinnedSplitFile"), QStringLiteral("activeTab")})
+            editorState.insert(key, editorSetting(key));
+        restoreEditors(editorState);
+        if (!manual) recoverDocuments();
+    }
+
+void Window::restoreEditors(const QVariantMap &state) {
+        const auto splits = state.value("editorSplits").toMap();
+        const auto positions = state.value("editorPositions").toMap();
+        const auto pinnedTabs = state.value("pinnedTabs").toStringList();
+        for (const auto &file : state.value("files").toStringList())
             if (QFileInfo(file).isFile()) openFile(file, false);
         QHash<QString, Document *> documents;
         for (int i = 0; i < tabs.count(); ++i) {
@@ -83,11 +92,55 @@ void Window::restoreSession(bool manual) {
             auto *peer = peerFile.isEmpty() ? nullptr : documents.value(peerFile);
             if (peerFile.isEmpty() || peer) doc->restoreCodeSplit(state, peer);
         }
-        pinnedSplit = documents.value(editorSetting("pinnedSplitFile").toString());
-        const int index = editorSetting("activeTab").toInt();
-        if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
-        if (!manual) recoverDocuments();
+        pinnedSplit = documents.value(state.value("pinnedSplitFile").toString());
+        const auto paths = state.value("files").toStringList();
+        const auto activePath = paths.value(state.value("activeTab").toInt());
+        if (auto *active = documents.value(activePath); active && !activePath.isEmpty()) tabs.setCurrentWidget(active);
+}
+
+void Window::namedSession(bool save) {
+    QSettings settings;
+    auto sessions = settings.value("workspace/namedSessions").toMap();
+    bool accepted = false;
+    if (save) {
+        const auto name = QInputDialog::getText(this, tr("Save Named Session"), tr("Session name"),
+            QLineEdit::Normal, {}, &accepted).trimmed();
+        if (!accepted || name.isEmpty()) return;
+        if (sessions.contains(name) && QMessageBox::question(this, tr("Replace Session"),
+                tr("Replace the saved session %1?").arg(name)) != QMessageBox::Yes) return;
+        auto state = captureEditors();
+        state.insert("folder", standaloneFolder);
+        state.insert("workspace", workspace);
+        QStringList projectPaths;
+        for (const auto &project : projects) projectPaths.append(project.file);
+        state.insert("projects", projectPaths);
+        state.insert("activeProjectRow", projectsView.currentRow());
+        sessions.insert(name, state);
+        settings.setValue("workspace/namedSessions", sessions);
+        return;
     }
+    if (sessions.isEmpty()) { statusBar()->showMessage(tr("No named sessions saved."), 4000); return; }
+    const auto name = QInputDialog::getItem(this, tr("Open Named Session"), tr("Session"),
+        sessions.keys(), 0, false, &accepted);
+    if (!accepted) return;
+    const auto state = sessions.value(name).toMap();
+    const auto folder = state.value("folder").toString();
+    standaloneFolder = QFileInfo(folder).isDir() ? folder : QString();
+    const auto definition = state.value("workspace").toString();
+    if (definition.isEmpty() || !loadWorkspace(definition, false)) {
+        workspace.clear();
+        QList<Project> restored;
+        for (const auto &path : state.value("projects").toStringList()) {
+            const auto project = readProject(path);
+            if (!project.root.isEmpty()) restored.append(project);
+        }
+        setProjects(restored, 0);
+    }
+    const int row = state.value("activeProjectRow", -1).toInt();
+    if (row >= 0 && row < projectsView.count()) projectsView.setCurrentRow(row);
+    updateContext();
+    restoreEditors(state);
+}
 
 void Window::closeFolder() {
         standaloneFolder.clear();
@@ -153,18 +206,10 @@ bool Window::loadWorkspace(const QString &path, bool report) {
         return true;
     }
 
-void Window::closeEvent(QCloseEvent *event) {
-        for (int i = 0; i < tabs.count(); ++i)
-            if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
-        QSettings settings;
-        settings.setValue("geometry", saveGeometry());
-        settings.setValue("dockStateDevelopment", saveState(1));
-
+QVariantMap Window::captureEditors() const {
         QStringList savedPaths, pinnedTabs;
         QVariantMap splits;
         QVariantMap positions;
-        QStringList projectPaths;
-        for (const auto &project : projects) projectPaths.append(project.file);
         int selected = 0;
         for (int i = 0; i < tabs.count(); ++i) {
             const auto *doc = static_cast<Document *>(tabs.widget(i));
@@ -176,18 +221,31 @@ void Window::closeEvent(QCloseEvent *event) {
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
         }
+        return {{"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
+            {"pinnedTabs", pinnedTabs}, {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()},
+            {"activeTab", selected}};
+}
+
+void Window::closeEvent(QCloseEvent *event) {
+        for (int i = 0; i < tabs.count(); ++i)
+            if (!confirm(static_cast<Document *>(tabs.widget(i)))) { event->ignore(); return; }
+        QSettings settings;
+        settings.setValue("geometry", saveGeometry());
+        settings.setValue("dockStateSidebars", saveState(1));
+
+        const auto editors = captureEditors();
+        QStringList projectPaths;
+        for (const auto &project : projects) projectPaths.append(project.file);
         for (int i = 0; i < tabs.count(); ++i) {
             const auto *doc = static_cast<Document *>(tabs.widget(i));
             if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
         const auto sessionKey = QStringLiteral("editorSessions/%1")
             .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
-        if (!savedPaths.isEmpty() || !activeRoot.isEmpty() || settings.value("startup/restoreEditors", true).toBool()) {
+        if (!editors.value("files").toStringList().isEmpty() || !activeRoot.isEmpty() || settings.value("startup/restoreEditors", true).toBool()) {
             settings.setValue("folder", standaloneFolder);
             settings.setValue("workspace", workspace);
-            settings.setValue(sessionKey, QVariantMap{
-                {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions}, {"pinnedTabs", pinnedTabs},
-                {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()}, {"activeTab", selected}});
+            settings.setValue(sessionKey, editors);
             settings.setValue("projects", projectPaths);
             settings.setValue("activeProjectRow", projectsView.currentRow());
         }

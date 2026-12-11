@@ -21,16 +21,22 @@ int runSmokeTests(QApplication &app, Window &window) {
         panel->show();
         pin->click();
         app.processEvents();
-        if (panel->isVisible() || panel->isFloating() || panel->widget() != nullptr) return fail(43, "auto-hide");
+        if (panel->isVisible() || panel->isFloating() || panel->widget() != content) return fail(43, "auto-hide");
         QToolButton *tab = nullptr;
         for (auto *candidate : window.findChildren<QToolButton *>("MyEdPanelTab"))
             if (candidate->text() == panel->windowTitle() && !candidate->isHidden()) tab = candidate;
         if (!tab) return fail(44, "locate rail button");
         tab->click();
         app.processEvents();
-        if (!content->isVisible() || content->window() != &window) return fail(45, "reveal overlay");
+        if (!content->isVisible() || content->window() != &window ||
+            panel->geometry().intersects(window.centralWidget()->geometry()))
+            return fail(45, "reveal without overlapping the editor");
+        for (auto *peer : window.findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (peer != panel && peer->isVisible() && !peer->isFloating() && window.dockWidgetArea(peer) == area)
+                return fail(52, "switch tools within the same sidebar");
+        }
         pin->click();
-        if (panel->widget() != content || panel->isFloating() || window.dockWidgetArea(panel) != area) return fail(46, "pin overlay");
+        if (panel->widget() != content || panel->isFloating() || window.dockWidgetArea(panel) != area) return fail(46, "pin sidebar");
         auto *floating = header->findChild<QToolButton *>("MyEdPanelFloat");
         auto *dismiss = header->findChild<QToolButton *>("MyEdPanelClose");
         if (!floating || !dismiss) return fail(47, "locate float and close controls");
