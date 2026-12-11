@@ -107,12 +107,22 @@ void Window::preferences() {
         dialog.setWindowTitle(tr("MyEd Preferences"));
         dialog.resize(650, 640);
         auto *layout = new QVBoxLayout(&dialog);
-        auto *scroll = new QScrollArea(&dialog);
-        scroll->setWidgetResizable(true);
-        auto *page = new QWidget(scroll);
-        auto *form = new QFormLayout(page);
-        scroll->setWidget(page);
-        layout->addWidget(scroll);
+        auto *categories = new QTabWidget(&dialog);
+        layout->addWidget(categories);
+        const auto makePage = [categories](const QString &name) {
+            auto *scroll = new QScrollArea(categories);
+            scroll->setWidgetResizable(true);
+            auto *page = new QWidget;
+            auto *form = new QFormLayout(page);
+            scroll->setWidget(page);
+            categories->addTab(scroll, name);
+            return form;
+        };
+        auto *appearance = makePage(tr("Appearance"));
+        auto *editorPage = makePage(tr("Editor"));
+        auto *completionPage = makePage(tr("Completion"));
+        auto *terminalPage = makePage(tr("Terminal"));
+        auto *form = appearance;
         auto *theme = new QComboBox(&dialog);
         theme->addItem(tr("Follow system (default)"), "System");
         theme->addItem(tr("Light"), "Light");
@@ -131,6 +141,7 @@ void Window::preferences() {
         uiSize->setRange(-5, 12);
         uiSize->setValue(settings.value("preferences/uiZoom", 0).toInt());
         form->addRow(tr("Interface font adjustment"), uiSize);
+        form = editorPage;
         auto *historyLimit = new QSpinBox(&dialog);
         historyLimit->setRange(1, 10000);
         historyLimit->setValue(settings.value("editor/historyLimit", 20).toInt());
@@ -155,7 +166,9 @@ void Window::preferences() {
         auto *pairSquares = option(tr("Close square brackets [] automatically"), "editor/pairSquares", false);
         auto *pairBraces = option(tr("Close braces {} automatically"), "editor/pairBraces", false);
         auto *braceIndent = option(tr("Indent inside brace blocks and dedent on closing brace"), "editor/braceIndent", true);
+        form = appearance;
         auto *restoreBeforeShow = option(tr("Restore layout before showing the window"), "startup/layoutBeforeShow", true);
+        form = editorPage;
         auto *braceStyle = new QComboBox(&dialog);
         braceStyle->addItem(tr("Same line (K&R / Java)"), "asTyped");
         braceStyle->addItem(tr("New line for block headers (Allman)"), "allman");
@@ -164,6 +177,7 @@ void Window::preferences() {
         auto *indentDedent = new QCheckBox(tr("Python: dedent on Enter from an indented blank line"), &dialog);
         indentDedent->setChecked(settings.value("editor/pythonBlankDedent", true).toBool());
         form->addRow(indentDedent);
+        form = completionPage;
         auto *autoCompletion = new QCheckBox(tr("Show suggestions while typing"), &dialog);
         autoCompletion->setChecked(settings.value("editor/automaticCompletion", true).toBool());
         form->addRow(autoCompletion);
@@ -186,6 +200,7 @@ void Window::preferences() {
         QFont terminalFont = TerminalPanel::configuredFont();
         QColor terminalText = settings.value("terminal/text").value<QColor>();
         QColor terminalBackground = settings.value("terminal/background").value<QColor>();
+        form = terminalPage;
         auto *loadProfile = new QCheckBox(tr("Load PowerShell profile in new sessions"), &dialog);
         loadProfile->setChecked(settings.value("terminal/loadPowerShellProfile", false).toBool());
         form->addRow(loadProfile);
@@ -203,7 +218,9 @@ void Window::preferences() {
             });
             form->addRow(label, button);
         };
+        form = editorPage;
         fontPicker(tr("Editor font"), editor);
+        form = terminalPage;
         fontPicker(tr("Terminal font"), terminalFont);
         auto pickTerminalColor = [&](const QString &label, QColor &value, QPalette::ColorRole role) {
             auto *button = new QPushButton(value.isValid() ? value.name() : tr("Follow theme"), &dialog);
@@ -228,6 +245,7 @@ void Window::preferences() {
             terminalBackgroundButton->setText(tr("Follow theme"));
         });
         form->addRow(resetTerminal);
+        form = appearance;
         fontPicker(tr("Status bar font"), status);
         auto *colorButton = new QPushButton(color.isValid() ? color.name() : tr("Default"), &dialog);
         connect(colorButton, &QPushButton::clicked, &dialog, [&] {

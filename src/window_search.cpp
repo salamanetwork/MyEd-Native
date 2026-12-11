@@ -25,6 +25,10 @@
 #include <QTextDocument>
 #include <QTimer>
 #include <QShortcut>
+#include <QEventLoop>
+#include <QSet>
+#include <QHBoxLayout>
+#include <QMenuBar>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QUrlQuery>
@@ -32,30 +36,54 @@
 #include <QTextBlockFormat>
 #include <QVBoxLayout>
 
-void Window::quickOpen(bool palette) {
-        auto root = activeRoot;
-        if (root.isEmpty() && current() && !current()->path.isEmpty()) root = QFileInfo(current()->path).absolutePath();
-        if (!palette && (root.isEmpty() || QDir(root).isRoot())) {
-            statusBar()->showMessage(tr("Choose a workspace folder for Quick Open."), 5000);
-            return;
-        }
-        QDialog dialog(this);
-        dialog.setWindowTitle(palette ? tr("Command Palette") : tr("Quick Open"));
-        dialog.resize(720, 440);
-        auto *layout = new QVBoxLayout(&dialog);
-        auto *query = new QLineEdit(&dialog);
-        auto *results = new QListWidget(&dialog);
-        query->setPlaceholderText(palette ? tr("Type a file name, or > for commands") : tr("Filter workspace files by name or path"));
-        layout->addWidget(query);
-        layout->addWidget(results);
-        const QDir directory(root);
-        std::unique_ptr<QDirIterator> entries;
-        if (!root.isEmpty() && !directory.isRoot())
-            entries = std::make_unique<QDirIterator>(root, QDir::Files | QDir::Readable | QDir::NoSymLinks,
-                                                     QDirIterator::Subdirectories);
-        QStringList files;
-        if (current() && !current()->path.isEmpty())
-            files.append(directory.relativeFilePath(current()->path));
+namespace {
+class SearchPopup : public QDialog {
+public:
+    explicit SearchPopup(QWidget *parent) : QDialog(parent, Qt::Popup) {}
+    QEventLoop loop;
+protected:
+    void hideEvent(QHideEvent *event) override {
+        loop.quit();
+        QDialog::hideEvent(event);
+    }
+};
+
+bool fuzzyMatch(const QString &candidate, const QString &query) {
+    qsizetype position = 0;
+    for (const auto character : candidate) {
+        if (position == query.size()) return true;
+        if (character.toCaseFolded() == query.at(position).toCaseFolded()) ++position;
+    }
+    return position == query.size();
+}
+}
+
+void Window::quickOpen(bool palette, const QString &initial, bool searchContents) {
+    if (quickPopup) { quickPopup->reject(); return; }
+    auto root = activeRoot;
+    if (root.isEmpty() && current() && !current()->path.isEmpty()) root = QFileInfo(current()->path).absolutePath();
+    const QDir directory(root);
+    const bool scanDisk = !root.isEmpty() && !directory.isRoot();
+    SearchPopup dialog(this);
+    quickPopup = &dialog;
+    dialog.setWindowTitle(palette ? tr("Command Palette") : tr("Quick Search"));
+    dialog.resize(720, 400);
+    const auto global = mapToGlobal(QPoint(qMax(0, (width() - 720) / 2), menuBar()->height() + 8));
+    dialog.move(global);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *header = new QHBoxLayout;
+    auto *query = new QLineEdit(&dialog);
+    query->setPlaceholderText(searchContents ? tr("Find files and text in workspace, or > for commands")
+                                             : tr("Find files, or > for commands"));
+    header->addWidget(query);
+    auto *close = new QPushButton(tr("Close"), &dialog);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+    header->addWidget(close);
+    layout->addLayout(header);
+    auto *results = new QListWidget(&dialog);
+    layout->addWidget(results);
+    auto *feedback = new QLabel(&dialog);
+    layout->addWidget(feedback);
         const QList<QPair<QString, std::function<void()>>> commands{
             {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
             {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
@@ -70,63 +98,151 @@ void Window::quickOpen(bool palette) {
             {tr("Web Search"), [this] { webSearch(); }},
             {tr("Preferences"), [this] { preferences(); }},
         };
-        const auto commandMode = [&] { return palette && query->text().trimmed().startsWith('>'); };
-        const auto addResult = [results, &directory](const QString &relative) {
-            auto *item = new QListWidgetItem(relative, results);
-            item->setData(Qt::UserRole, directory.filePath(relative));
-        };
-        const auto refresh = [&] {
-            results->clear();
-            const auto filter = query->text().trimmed();
-            if (commandMode()) {
-                for (qsizetype i = 0; i < commands.size(); ++i) {
-                    if (!commands.at(i).first.contains(filter.mid(1).trimmed(), Qt::CaseInsensitive)) continue;
-                    auto *item = new QListWidgetItem(commands.at(i).first, results);
-                    item->setData(Qt::UserRole + 1, int(i));
+    QTimer scan;
+    QTimer debounce;
+    debounce.setSingleShot(true);
+    std::unique_ptr<QDirIterator> iterator;
+    QString filter;
+    QSet<QString> visited;
+    int examined = 0;
+    int contentResults = 0;
+    constexpr int fileLimit = 15000;
+    constexpr int resultLimit = 400;
+    constexpr int contentLimit = 220;
+
+    const auto addFile = [&](const QString &path, const QString &name, int line, const QString &snippet) {
+        auto *entry = new QListWidgetItem(line < 0 ? name
+            : QStringLiteral("%1:%2  %3").arg(name).arg(line + 1).arg(snippet.trimmed().left(170)), results);
+        entry->setData(Qt::UserRole, path);
+        entry->setData(Qt::UserRole + 2, line);
+    };
+    const auto addMatches = [&](const QString &path, const QString &text) {
+        const auto name = root.isEmpty() ? QFileInfo(path).fileName() : directory.relativeFilePath(path);
+        if (results->count() < resultLimit && fuzzyMatch(name, filter)) addFile(path, name, -1, {});
+        if (!searchContents || filter.isEmpty() || contentResults >= contentLimit) return;
+        qsizetype offset = 0;
+        int line = 0;
+        for (int found = 0; offset < text.size() && found < 4 && results->count() < resultLimit &&
+             contentResults < contentLimit; ++line) {
+            const auto newline = text.indexOf('\n', offset);
+            const auto end = newline < 0 ? text.size() : newline;
+            const auto view = QStringView(text).mid(offset, end - offset);
+            if (view.contains(filter, Qt::CaseInsensitive)) {
+                addFile(path, name, line, view.left(240).toString());
+                ++found;
+                ++contentResults;
+            }
+            offset = end + 1;
+        }
+    };
+    const auto selectFirst = [&] {
+        if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
+    };
+    const auto refresh = [&] {
+        scan.stop();
+        iterator.reset();
+        results->clear();
+        feedback->clear();
+        filter = query->text().trimmed();
+        if (filter.startsWith('>') || (palette && filter.isEmpty())) {
+            const auto commandFilter = filter.mid(1).trimmed();
+            for (qsizetype i = 0; i < commands.size(); ++i) {
+                if (!fuzzyMatch(commands.at(i).first, commandFilter)) continue;
+                auto *item = new QListWidgetItem(commands.at(i).first, results);
+                item->setData(Qt::UserRole + 1, int(i));
+            }
+            selectFirst();
+            return;
+        }
+        examined = 0;
+        contentResults = 0;
+        visited.clear();
+        for (int i = 0; i < tabs.count(); ++i) {
+            auto *doc = static_cast<Document *>(tabs.widget(i));
+            if (doc->path.isEmpty()) {
+                if (searchContents && !filter.isEmpty() && doc->source->toPlainText().contains(filter, Qt::CaseInsensitive)) {
+                    addFile({}, tabs.tabText(i), -1, {});
+                    results->item(results->count() - 1)->setData(Qt::UserRole + 3, i);
                 }
-            } else for (const auto &relative : files) {
-                if (results->count() >= 400) break;
-                if (relative.contains(filter, Qt::CaseInsensitive)) addResult(relative);
+                continue;
             }
-            if (results->count()) results->setCurrentRow(0);
-        };
-        QTimer populate;
-        connect(&populate, &QTimer::timeout, &dialog, [&] {
-            QElapsedTimer time;
-            time.start();
-            while (entries->hasNext() && files.size() < 15000 && time.elapsed() < 8) {
-                const auto relative = directory.relativeFilePath(entries->next());
-                if (!files.isEmpty() && relative == files.first()) continue;
-                files.append(relative);
-                if (!commandMode() && results->count() < 400 &&
-                    relative.contains(query->text().trimmed(), Qt::CaseInsensitive)) addResult(relative);
+            visited.insert(doc->path);
+            addMatches(doc->path, searchContents && !filter.isEmpty() ? doc->source->toPlainText() : QString());
+        }
+        selectFirst();
+        if (!scanDisk) return;
+        iterator = std::make_unique<QDirIterator>(root, QDir::Files | QDir::Readable | QDir::NoSymLinks,
+                                                  QDirIterator::Subdirectories);
+        feedback->setText(tr("Searching workspace…"));
+        scan.start(0);
+    };
+    connect(&scan, &QTimer::timeout, &dialog, [&] {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (iterator->hasNext() && elapsed.elapsed() < 10 && examined < fileLimit && results->count() < resultLimit) {
+            const auto path = iterator->next();
+            ++examined;
+            if (visited.contains(path)) continue;
+            QString text;
+            if (searchContents && !filter.isEmpty() && contentResults < contentLimit) {
+                QFile file(path);
+                if (file.size() <= 1024 * 1024 && file.open(QIODevice::ReadOnly)) {
+                    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+                    const QString decoded = decoder(file.read(1024 * 1024));
+                    if (!decoder.hasError() && !decoded.contains(QChar::Null)) text = decoded;
+                }
             }
-            if (results->currentRow() < 0 && results->count()) results->setCurrentRow(0);
-            if (!entries->hasNext() || files.size() >= 15000) populate.stop();
-        });
-        connect(query, &QLineEdit::textChanged, &dialog, refresh);
-        auto *down = new QShortcut(QKeySequence(Qt::Key_Down), query);
-        down->setContext(Qt::WidgetShortcut);
-        connect(down, &QShortcut::activated, &dialog, [results] {
-            if (results->currentRow() + 1 < results->count()) results->setCurrentRow(results->currentRow() + 1);
-        });
-        auto *up = new QShortcut(QKeySequence(Qt::Key_Up), query);
-        up->setContext(Qt::WidgetShortcut);
-        connect(up, &QShortcut::activated, &dialog, [results] {
-            if (results->currentRow() > 0) results->setCurrentRow(results->currentRow() - 1);
-        });
-        connect(query, &QLineEdit::returnPressed, &dialog, [&] { if (results->currentItem()) dialog.accept(); });
-        connect(results, &QListWidget::itemActivated, &dialog, [&] { dialog.accept(); });
-        refresh();
-        if (entries) populate.start(0);
-        query->setFocus();
-        const auto accepted = dialog.exec() == QDialog::Accepted;
-        populate.stop();
-        if (!accepted || !results->currentItem()) return;
-        const auto command = results->currentItem()->data(Qt::UserRole + 1);
-        if (command.isValid()) commands.at(command.toInt()).second();
-        else openFile(results->currentItem()->data(Qt::UserRole).toString());
-    }
+            addMatches(path, text);
+        }
+        selectFirst();
+        const bool more = iterator->hasNext();
+        if (!more || examined >= fileLimit || results->count() >= resultLimit) {
+            scan.stop();
+            feedback->setText(more || contentResults >= contentLimit ? tr("Result limit reached.") : QString());
+        }
+    });
+    connect(&debounce, &QTimer::timeout, &dialog, refresh);
+    connect(query, &QLineEdit::textChanged, &dialog, [&] {
+        scan.stop();
+        results->clear();
+        debounce.start(80);
+    });
+    const auto shortcut = [&dialog](const QKeySequence &key, auto action) {
+        auto *binding = new QShortcut(key, &dialog);
+        binding->setContext(Qt::WidgetWithChildrenShortcut);
+        QObject::connect(binding, &QShortcut::activated, &dialog, action);
+    };
+    shortcut(QKeySequence("Ctrl+Shift+B"), [&] { dialog.reject(); });
+    shortcut(QKeySequence("Ctrl+Shift+P"), [&] { dialog.reject(); });
+    shortcut(QKeySequence(Qt::Key_Down), [&] {
+        if (results->currentRow() + 1 < results->count()) results->setCurrentRow(results->currentRow() + 1);
+    });
+    shortcut(QKeySequence(Qt::Key_Up), [&] {
+        if (results->currentRow() > 0) results->setCurrentRow(results->currentRow() - 1);
+    });
+    connect(query, &QLineEdit::returnPressed, &dialog, [&] { if (results->currentItem()) dialog.accept(); });
+    connect(results, &QListWidget::itemActivated, &dialog, [&] { dialog.accept(); });
+    query->setText(initial);
+    debounce.stop();
+    refresh();
+    dialog.show();
+    query->setFocus();
+    if (dialog.isVisible()) dialog.loop.exec();
+    quickPopup.clear();
+    scan.stop();
+    debounce.stop();
+    if (dialog.result() != QDialog::Accepted || !results->currentItem()) return;
+    const auto *item = results->currentItem();
+    const auto command = item->data(Qt::UserRole + 1);
+    if (command.isValid()) { commands.at(command.toInt()).second(); return; }
+    const auto tab = item->data(Qt::UserRole + 3);
+    if (tab.isValid()) { tabs.setCurrentIndex(tab.toInt()); return; }
+    const auto path = item->data(Qt::UserRole).toString();
+    const int line = item->data(Qt::UserRole + 2).toInt();
+    openFile(path);
+    if (line >= 0 && current() && current()->path == QFileInfo(path).canonicalFilePath())
+        navigatePosition(line, 0);
+}
 
 void Window::showFind() {
         if (!searchDock) {

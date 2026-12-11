@@ -88,7 +88,8 @@ private:
     void selectSyntax(const QString &language);
     void importSyntax();
     void transformSelection(const std::function<QString(QString)> &transform);
-    void quickOpen(bool palette = false);
+    void quickOpen(bool palette = false, const QString &initial = {}, bool searchContents = false);
+    QPointer<QDialog> quickPopup;
     void compareDocument(const QString &base);
     void newWorkspaceFile();
     void splitWithFile();

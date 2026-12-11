@@ -3,6 +3,7 @@
 #include <QToolButton>
 #include <QHBoxLayout>
 #include <QStyleHints>
+#include <QStyle>
 #include <QToolBar>
 #include <functional>
 #include <memory>
@@ -323,21 +324,41 @@ Window::Window() : outline(this) {
         statusBar()->addWidget(panelStrip);
         statusBar()->addPermanentWidget(&editorStatus);
         addDocument({}, {});
-        auto *panels = addToolBar(tr("Panels"));
+        auto *panels = addToolBar(tr("Editor Toolbar"));
         panels->setObjectName("PanelShortcuts");
-        panels->setMovable(false);
-        panels->addAction(tr("Preferences"), this, [this] { preferences(); });
-        panels->addAction(tr("Code Explorer"), this, [this, symbolsDock] {
+        panels->setMovable(true);
+        panels->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        view->addAction(panels->toggleViewAction());
+        const auto addTool = [panels, this](QStyle::StandardPixmap icon, const QString &label, auto action) {
+            auto *tool = panels->addAction(style()->standardIcon(icon), label, this, action);
+            tool->setToolTip(label);
+        };
+        addTool(QStyle::SP_FileIcon, tr("New file"), [this] { newWorkspaceFile(); });
+        addTool(QStyle::SP_DialogOpenButton, tr("Open file"), [this] {
+            const auto path = QFileDialog::getOpenFileName(this, tr("Open File"), activeRoot);
+            if (!path.isEmpty()) openFile(path);
+        });
+        addTool(QStyle::SP_DialogSaveButton, tr("Save"), [this] {
+            if (current()) save(current()->focusedDocument());
+        });
+        panels->addSeparator();
+        addTool(QStyle::SP_ArrowBack, tr("Undo"), [this] { if (current()) current()->replay(false); });
+        addTool(QStyle::SP_ArrowForward, tr("Redo"), [this] { if (current()) current()->replay(true); });
+        addTool(QStyle::SP_FileDialogContentsView, tr("Search workspace"), [this] { quickOpen(false, {}, true); });
+        addTool(QStyle::SP_FileDialogListView, tr("Compare with last saved"), [this] { compareDocument("saved"); });
+        panels->addSeparator();
+        addTool(QStyle::SP_FileDialogDetailedView, tr("Preferences"), [this] { preferences(); });
+        addTool(QStyle::SP_DirIcon, tr("Code Explorer"), [this, symbolsDock] {
             symbolsDock->show();
             symbolsDock->raise();
             if (!outline.running()) statusBar()->showMessage(
                 tr("Open a saved source file and select Development > Start language server."), 7000);
         });
-        panels->addAction(tr("Problems"), this, [problemsDock] {
+        addTool(QStyle::SP_MessageBoxWarning, tr("Problems"), [problemsDock] {
             problemsDock->show();
             problemsDock->raise();
         });
-        panels->addAction(tr("Terminal"), this, [this] { showTerminal(); });
+        addTool(QStyle::SP_ComputerIcon, tr("Terminal"), [this] { showTerminal(); });
         const auto resetPanels = [this, symbolsDock, problemsDock] {
             restoreState(defaultLayout, 1);
             symbolsDock->show();
@@ -411,7 +432,37 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     compare->addAction(tr("With another file…"), this, [this] { compareDocument("file"); });
     file->addAction(tr("New Workspace File…"), this, [this] { newWorkspaceFile(); });
     auto *palette = menuBar()->addAction(tr("Command Palette…"), this, [this] { quickOpen(true); });
-    palette->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    palette->setShortcuts({QKeySequence("Ctrl+Shift+B"), QKeySequence("Ctrl+Shift+P")});
+    palette->setIcon(style()->standardIcon(QStyle::SP_CommandLink));
+    auto *corner = new QWidget(&tabs);
+    auto *buttons = new QHBoxLayout(corner);
+    buttons->setContentsMargins(2, 0, 2, 0);
+    auto *commands = new QToolButton(corner);
+    commands->setDefaultAction(palette);
+    commands->setToolTip(tr("Command Palette (Ctrl+Shift+B)"));
+    commands->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    buttons->addWidget(commands);
+    auto *splitButton = new QToolButton(corner);
+    splitButton->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
+    splitButton->setToolTip(tr("Split Editor"));
+    splitButton->setMenu(split);
+    splitButton->setPopupMode(QToolButton::InstantPopup);
+    buttons->addWidget(splitButton);
+    tabs.setCornerWidget(corner, Qt::TopRightCorner);
+    auto *search = new QLineEdit(menuBar());
+    search->setPlaceholderText(tr("Search files and text…"));
+    search->setAccessibleName(tr("Search files and text in workspace"));
+    search->setMaximumWidth(320);
+    search->setClearButtonEnabled(true);
+    const auto launchSearch = [this, search] {
+        quickOpen(false, search->text(), true);
+    };
+    connect(search, &QLineEdit::returnPressed, this, launchSearch);
+    auto *searchButton = search->addAction(style()->standardIcon(QStyle::SP_FileDialogContentsView),
+                                            QLineEdit::LeadingPosition);
+    searchButton->setToolTip(tr("Search workspace"));
+    connect(searchButton, &QAction::triggered, this, launchSearch);
+    menuBar()->setCornerWidget(search, Qt::TopRightCorner);
 
         file->addAction(tr("Save All"), this, [this] {
             for (int i = 0; i < tabs.count(); ++i) {
