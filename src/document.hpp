@@ -7,12 +7,15 @@
 #include <QTextBrowser>
 #include <QDesktopServices>
 #include <QFileInfo>
+#include <QDateTime>
 #include <QXmlStreamReader>
 
 class Document : public QSplitter {
 public:
     explicit Document(const QString &file, const QString &text) : path(file) {
         source = new Editor(text, this);
+        markSaved();
+        record(file.isEmpty() ? tr("Created") : tr("Opened"));
         preview = new QTextBrowser(this);
         preview->setOpenLinks(false);
         connect(preview, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
@@ -118,6 +121,22 @@ public:
     }
     void showSource(bool show) { editors->setVisible(show); }
     void replay(bool redo) { focusedDocument()->source->replay(redo, focusedEditor()); }
+    const QString &savedContent() const { return savedText; }
+    bool isDirty() const {
+        return source->toPlainText() != savedText || lineEnding != savedLineEnding || utf8Bom != savedBom;
+    }
+    void markSaved() {
+        savedText = source->toPlainText();
+        savedLineEnding = lineEnding;
+        savedBom = utf8Bom;
+    }
+    void markRecovered() { savedText.clear(); }
+    void record(const QString &event) {
+        if (trail.size() == 100) trail.removeFirst();
+        trail.append(QDateTime::currentDateTime().toString(Qt::ISODate) + "   " + event);
+    }
+    bool lastDirty = false;
+    QStringList trail;
     QString language;
     QTimer previewRefresh;
     QString path;
@@ -128,6 +147,9 @@ public:
     Editor *source;
     QTextBrowser *preview;
 private:
+    QString savedText;
+    QByteArray savedLineEnding;
+    bool savedBom = false;
     QSplitter *editors;
     QPlainTextEdit *second = nullptr;
     QPointer<Document> peer;

@@ -1,6 +1,8 @@
 #include "window.hpp"
 #include "toolbar_icons.hpp"
 #include <QActionGroup>
+#include <QKeySequenceEdit>
+#include <QCursor>
 
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -313,6 +315,12 @@ Window::Window() : outline(this) {
                    "The source is organized into editor, language services, workspace, and window modules."));
         });
         help->addSeparator();
+        help->addAction(tr("Diagnostics…"), this, [this] {
+            QMessageBox::information(this, tr("Diagnostics"),
+                tr("MyEd Native %1\nQt %2\nPlatform: %3\nLanguage server: %4\nWorkspace: %5")
+                    .arg(qApp->applicationVersion(), QString::fromLatin1(qVersion()), qApp->platformName(),
+                        outline.running() ? tr("Running") : tr("Stopped"), activeRoot));
+        });
         help->addAction(tr("About MyEd…"), this, [this] { showAbout(); });
         auto *dockMenu = view->addMenu(tr("Panels"));
         auto *panelStrip = new QWidget(this);
@@ -412,7 +420,34 @@ Window::Window() : outline(this) {
             problemsDock->show();
             terminalDock->show();
         };
+        auto *focusMode = view->addAction(tr("Focus Mode"));
+        focusMode->setCheckable(true);
+        auto beforeFocus = std::make_shared<QByteArray>();
+        connect(focusMode, &QAction::toggled, this, [this, dockPanels, panels, panelStrip, beforeFocus](bool enabled) {
+            if (enabled) {
+                *beforeFocus = saveState(1);
+                for (auto *panel : dockPanels) panel->hide();
+                panels->hide();
+                panelStrip->hide();
+            } else {
+                restoreState(*beforeFocus, 1);
+                panelStrip->show();
+            }
+            if (current()) current()->focusedEditor()->setFocus();
+        });
+        auto *whitespace = view->addAction(tr("Show Whitespace"));
+        whitespace->setCheckable(true);
+        const auto refreshWhitespace = [this, whitespace] {
+            if (!current()) return;
+            auto *document = current()->focusedDocument()->source->document();
+            auto options = document->defaultTextOption();
+            options.setFlags(options.flags().setFlag(QTextOption::ShowTabsAndSpaces, whitespace->isChecked()));
+            document->setDefaultTextOption(options);
+        };
+        connect(whitespace, &QAction::toggled, this, refreshWhitespace);
+        connect(&tabs, &QTabWidget::currentChanged, this, refreshWhitespace);
         view->addAction(tr("Show development panels"), this, resetPanels);
+        configureShortcuts(false);
         defaultLayout = saveState(1);
         applyStyle();
         applyAppearance();
@@ -523,11 +558,48 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
     connect(searchButton, &QAction::triggered, this, launchSearch);
     menuBar()->setCornerWidget(search, Qt::TopRightCorner);
 
-        file->addAction(tr("Save All"), this, [this] {
+        file->addAction(tr("Save All"), QKeySequence("Ctrl+Alt+S"), this, [this] {
             for (int i = 0; i < tabs.count(); ++i) {
                 auto *doc = static_cast<Document *>(tabs.widget(i));
-                if (doc->source->document()->isModified() && !save(doc)) break;
+                if (doc->isDirty() && !save(doc)) break;
             }
+        });
+        file->addAction(tr("Save As All…"), QKeySequence("Ctrl+Alt+Shift+S"), this, [this] {
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("Save As All"));
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *files = new QListWidget(&dialog);
+            for (int i = 0; i < tabs.count(); ++i) {
+                auto *entry = new QListWidgetItem(tabs.tabText(i), files);
+                entry->setCheckState(Qt::Checked);
+            }
+            layout->addWidget(files);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+            layout->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            if (dialog.exec() != QDialog::Accepted) return;
+            for (int i = 0; i < files->count(); ++i)
+                if (files->item(i)->checkState() == Qt::Checked &&
+                    !save(static_cast<Document *>(tabs.widget(i)), true)) break;
+        });
+        file->addAction(tr("Reopen Closed Tab"), QKeySequence("Ctrl+Shift+T"), this, [this] {
+            while (!closedTabs.isEmpty()) {
+                const auto [path, position] = closedTabs.takeLast();
+                if (!QFileInfo(path).isFile()) continue;
+                openFile(path);
+                if (current() && current()->path == path) {
+                    auto cursor = current()->source->textCursor();
+                    cursor.setPosition(qBound(0, position, cursor.document()->characterCount() - 1));
+                    current()->source->setTextCursor(cursor);
+                }
+                break;
+            }
+        });
+        file->addAction(tr("Restore Last Session"), this, [this] { restoreSession(true); });
+        file->addAction(tr("Document History…"), this, [this] {
+            if (current()) QMessageBox::information(this, tr("Document History"),
+                current()->focusedDocument()->trail.join('\n'));
         });
         file->addAction(tr("Close Other Tabs"), this, [this] {
             const auto *keep = current();
@@ -635,7 +707,8 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             eol->addAction(ending.first, this, [this, ending] {
                 if (auto *doc = current(); doc && !doc->source->isReadOnly() && doc->lineEnding != ending.second) {
                     doc->lineEnding = ending.second;
-                    doc->source->document()->setModified(true);
+                    label(doc);
+                    checkpoint(doc);
                     updateEditorStatus();
                 }
             });
@@ -650,11 +723,13 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         connect(bom, &QAction::toggled, this, [this](bool enabled) {
             if (!current()) return;
             current()->utf8Bom = enabled;
-            current()->source->document()->setModified(true);
+            label(current());
+            checkpoint(current());
             updateEditorStatus();
         });
         auto *settings = menuBar()->addMenu(tr("&Settings"));
         settings->addAction(tr("Preferences…"), this, [this] { preferences(); });
+        settings->addAction(tr("Keyboard Shortcuts…"), this, [this] { configureShortcuts(true); });
         menuBarToggle = settings->addAction(tr("Show Menu Bar"));
         menuBarToggle->setCheckable(true);
         menuBarToggle->setChecked(true);
@@ -705,8 +780,202 @@ void Window::showAbout() {
     }
 
 QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidgetArea area) {
-        auto *panel = new QDockWidget(title, this);
-        panel->setWidget(content);
-        addDockWidget(area, panel);
-        return panel;
+    auto *panel = new QDockWidget(title, this);
+    panel->setWidget(content);
+    addDockWidget(area, panel);
+
+    const auto button = [](QWidget *parent, const QString &text, const QString &tip) {
+        auto *tool = new QToolButton(parent);
+        tool->setText(text);
+        tool->setToolTip(tip);
+        tool->setAccessibleName(tip);
+        tool->setAutoRaise(true);
+        return tool;
+    };
+    auto *bar = new QWidget(panel);
+    auto *row = new QHBoxLayout(bar);
+    row->setContentsMargins(6, 0, 2, 0);
+    row->addWidget(new QLabel(title, bar), 1);
+    auto *pin = button(bar, QStringLiteral("−"), tr("Auto Hide"));
+    auto *floating = button(bar, QStringLiteral("↗"), tr("Toggle Floating"));
+    auto *dismiss = button(bar, QStringLiteral("×"), tr("Close Panel"));
+    row->addWidget(pin);
+    row->addWidget(floating);
+    row->addWidget(dismiss);
+    panel->setTitleBarWidget(bar);
+
+    auto *tab = button(statusBar(), title, tr("Reveal %1").arg(title));
+    statusBar()->addPermanentWidget(tab);
+    tab->hide();
+    struct PanelState { Qt::DockWidgetArea area; bool autoHide = false, pinnedOpen = false; };
+    auto state = std::make_shared<PanelState>(PanelState{area});
+    auto *timer = new QTimer(panel);
+    timer->setInterval(120);
+    const auto showOverlay = [this, panel, state] {
+        auto *editor = centralWidget();
+        if (!editor || panel->isVisible()) return;
+        const int width = qMin(editor->width(), 440);
+        const int height = qMin(editor->height(), 300);
+        const auto origin = editor->mapToGlobal(QPoint(
+            state->area == Qt::RightDockWidgetArea ? editor->width() - width : 0,
+            state->area == Qt::BottomDockWidgetArea ? editor->height() - height : 0));
+        panel->setGeometry(QRect(origin, QSize(width, height)));
+        panel->show();
+        panel->raise();
+    };
+    connect(timer, &QTimer::timeout, panel, [panel, tab, state, showOverlay] {
+        if (tab->underMouse() && !panel->isVisible()) showOverlay();
+        else if (panel->isVisible() && !state->pinnedOpen && !tab->underMouse() &&
+            !panel->frameGeometry().contains(QCursor::pos()) && !panel->isActiveWindow()) panel->hide();
+    });
+    connect(tab, &QToolButton::clicked, panel, [panel, state, showOverlay] {
+        if (state->pinnedOpen) { state->pinnedOpen = false; panel->hide(); }
+        else { state->pinnedOpen = true; showOverlay(); panel->activateWindow(); }
+    });
+    const auto pinPanel = [this, panel, pin, tab, timer, state] {
+        state->autoHide = false;
+        state->pinnedOpen = false;
+        timer->stop();
+        tab->hide();
+        panel->setFloating(false);
+        addDockWidget(state->area, panel);
+        pin->setText(QStringLiteral("−"));
+        pin->setToolTip(tr("Auto Hide"));
+        pin->setAccessibleName(tr("Auto Hide"));
+        panel->show();
+    };
+    connect(pin, &QToolButton::clicked, panel, [this, panel, pin, tab, timer, state, pinPanel] {
+        if (state->autoHide) { pinPanel(); return; }
+        if (dockWidgetArea(panel) != Qt::NoDockWidgetArea) state->area = dockWidgetArea(panel);
+        state->autoHide = true;
+        panel->setFloating(true);
+        panel->hide();
+        tab->show();
+        pin->setText(QStringLiteral("⊙"));
+        pin->setToolTip(tr("Pin Panel"));
+        pin->setAccessibleName(tr("Pin Panel"));
+        timer->start();
+    });
+    connect(floating, &QToolButton::clicked, panel, [panel, state, pinPanel] {
+        if (state->autoHide) pinPanel();
+        panel->setFloating(!panel->isFloating());
+    });
+    connect(dismiss, &QToolButton::clicked, panel, [panel, state] {
+        state->pinnedOpen = false;
+        panel->hide();
+    });
+    return panel;
+}
+
+void Window::configureShortcuts(bool interactive) {
+    struct Command { QString key; QAction *action; };
+    QList<Command> commands;
+    std::function<void(const QList<QAction *> &, const QString &)> collect =
+        [&](const QList<QAction *> &actions, const QString &prefix) {
+            for (auto *action : actions) {
+                if (action->isSeparator() || action->text().isEmpty()) continue;
+                QString text = action->text();
+                text.remove('&');
+                const auto key = prefix.isEmpty() ? text : prefix + " / " + text;
+                if (auto *menu = action->menu()) collect(menu->actions(), key);
+                else commands.append(Command{key, action});
+            }
+        };
+    collect(menuBar()->actions(), {});
+    QSettings settings;
+    auto overrides = settings.value("keyboard/shortcuts").toMap();
+    const auto sequence = [](const QVariant &value) {
+        return QKeySequence::fromString(value.toString(), QKeySequence::PortableText);
+    };
+    for (const auto &command : commands) {
+        auto *action = command.action;
+        if (!action->property("myedDefaultShortcuts").isValid()) {
+            QStringList defaults;
+            for (const auto &key : action->shortcuts()) defaults.append(key.toString(QKeySequence::PortableText));
+            action->setProperty("myedDefaultShortcuts", defaults);
+        }
+        if (overrides.contains(command.key)) action->setShortcut(sequence(overrides.value(command.key)));
     }
+    if (!interactive) return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Keyboard Shortcuts"));
+    dialog.resize(690, 490);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *filter = new QLineEdit(&dialog);
+    filter->setPlaceholderText(tr("Filter commands or shortcuts…"));
+    layout->addWidget(filter);
+    auto *rows = new QTreeWidget(&dialog);
+    rows->setHeaderLabels({tr("Command"), tr("Shortcut")});
+    rows->setRootIsDecorated(false);
+    rows->setColumnWidth(0, 470);
+    layout->addWidget(rows);
+    auto *editor = new QKeySequenceEdit(&dialog);
+    layout->addWidget(editor);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto *assign = buttons->addButton(tr("Assign"), QDialogButtonBox::ActionRole);
+    auto *clear = buttons->addButton(tr("Remove"), QDialogButtonBox::ActionRole);
+    auto *reset = buttons->addButton(tr("Reset Selected"), QDialogButtonBox::ResetRole);
+    auto *resetAll = buttons->addButton(tr("Reset All"), QDialogButtonBox::ResetRole);
+    layout->addWidget(buttons);
+    const auto keysFor = [&](const Command &command) {
+        if (overrides.contains(command.key)) return QStringList{overrides.value(command.key).toString()};
+        return command.action->property("myedDefaultShortcuts").toStringList();
+    };
+    for (int i = 0; i < commands.size(); ++i) {
+        const auto &command = commands.at(i);
+        auto *row = new QTreeWidgetItem(rows, {command.key, keysFor(command).join(", ")});
+        row->setData(0, Qt::UserRole, i);
+    }
+    const auto refresh = [&] {
+        for (int i = 0; i < rows->topLevelItemCount(); ++i) {
+            auto *row = rows->topLevelItem(i);
+            row->setText(1, keysFor(commands.at(i)).join(", "));
+            row->setHidden(!row->text(0).contains(filter->text(), Qt::CaseInsensitive) &&
+                !row->text(1).contains(filter->text(), Qt::CaseInsensitive));
+        }
+    };
+    connect(filter, &QLineEdit::textChanged, &dialog, refresh);
+    connect(rows, &QTreeWidget::currentItemChanged, &dialog, [&](QTreeWidgetItem *row) {
+        const auto keys = row ? keysFor(commands.at(row->data(0, Qt::UserRole).toInt())) : QStringList();
+        editor->setKeySequence(sequence(keys.value(0)));
+    });
+    const auto change = [&](bool restore, const QKeySequence &key) {
+        const auto *row = rows->currentItem();
+        if (!row) return;
+        const auto &command = commands.at(row->data(0, Qt::UserRole).toInt());
+        if (!key.isEmpty()) {
+            for (const auto &other : commands) {
+                if (other.key == command.key) continue;
+                for (const auto &candidate : keysFor(other)) {
+                    const auto existing = sequence(candidate);
+                    if (existing.isEmpty()) continue;
+                    if (existing.matches(key) != QKeySequence::NoMatch || key.matches(existing) != QKeySequence::NoMatch) {
+                        QMessageBox::warning(&dialog, tr("Shortcut Conflict"), tr("Already used by %1.").arg(other.key));
+                        return;
+                    }
+                }
+            }
+        }
+        if (restore) overrides.remove(command.key);
+        else overrides.insert(command.key, key.toString(QKeySequence::PortableText));
+        refresh();
+    };
+    connect(assign, &QPushButton::clicked, &dialog, [&] { change(false, editor->keySequence()); });
+    connect(clear, &QPushButton::clicked, &dialog, [&] { change(false, {}); editor->clear(); });
+    connect(reset, &QPushButton::clicked, &dialog, [&] { change(true, {}); });
+    connect(resetAll, &QPushButton::clicked, &dialog, [&] { overrides.clear(); refresh(); });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    settings.setValue("keyboard/shortcuts", overrides);
+    for (const auto &command : commands) {
+        if (overrides.contains(command.key)) {
+            command.action->setShortcut(sequence(overrides.value(command.key)));
+        } else {
+            QList<QKeySequence> defaults;
+            for (const auto &value : keysFor(command)) defaults.append(sequence(value));
+            command.action->setShortcuts(defaults);
+        }
+    }
+}

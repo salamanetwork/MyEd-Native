@@ -26,7 +26,7 @@ public:
 
     void restoreLayout();
 
-    void restoreSession();
+    void restoreSession(bool manual = false);
 
     void closeFolder();
 
@@ -44,6 +44,7 @@ protected:
 
 private:
     QTabWidget tabs;
+    QList<QPair<QString, int>> closedTabs;
     QPointer<Document> pinnedSplit;
     QTreeView tree;
     QFileSystemModel model;
@@ -104,6 +105,7 @@ private:
     void splitWithFile();
     void webSearch();
     void showProjectSearch();
+    void configureShortcuts(bool interactive);
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
     OutlineClient outline;
     QString outlineKind;

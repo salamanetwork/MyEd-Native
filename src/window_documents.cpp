@@ -1,6 +1,8 @@
 #include "window.hpp"
 
 #include <QDialog>
+#include <QLabel>
+#include <QVBoxLayout>
 #include <QDialogButtonBox>
 #include <QInputDialog>
 #include <QPushButton>
@@ -43,7 +45,7 @@ void Window::addDocument(const QString &path, const QString &text) {
         doc->recoveryTimer.setInterval(1000);
         connect(&doc->recoveryTimer, &QTimer::timeout, doc, [this, doc] { checkpoint(doc); });
         connect(doc->source->document(), &QTextDocument::contentsChanged, doc, [doc] {
-            if (!doc->recoveryTimer.isActive()) doc->recoveryTimer.start();
+            if (doc->isDirty() && !doc->recoveryTimer.isActive()) doc->recoveryTimer.start();
         });
         doc->source->applyFont(codeFont());
         doc->source->setMinimapVisible(QSettings().value("editor/minimap", false).toBool());
@@ -103,7 +105,9 @@ void Window::addDocument(const QString &path, const QString &text) {
         });
         const auto index = tabs.addTab(doc, tr("Untitled"));
         tabs.setCurrentIndex(index);
-        connect(doc->source->document(), &QTextDocument::modificationChanged, this, [this, doc] { label(doc); });
+        connect(doc->source->document(), &QTextDocument::contentsChanged, this, [this, doc] {
+            if (doc->lastDirty != doc->isDirty()) label(doc);
+        });
         connect(doc->source, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateEditorStatus(); });
         connect(doc->source, &QPlainTextEdit::selectionChanged, this, [this] { updateEditorStatus(); });
         label(doc);
@@ -123,8 +127,14 @@ void Window::updateEditorStatus() {
     }
 
 void Window::label(Document *doc) {
+        const bool dirty = doc->isDirty();
+        if (dirty != doc->lastDirty) {
+            doc->lastDirty = dirty;
+            doc->record(dirty ? tr("Unsaved changes") : tr("Matches saved content"));
+            if (!dirty && !doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
+        }
         const auto name = doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName();
-        tabs.setTabText(tabs.indexOf(doc), name + (doc->source->document()->isModified() ? "*" : ""));
+        tabs.setTabText(tabs.indexOf(doc), name + (doc->isDirty() ? "*" : ""));
         updateTitle();
     }
 
@@ -155,18 +165,27 @@ void Window::openFile(const QString &path, bool report) {
             return;
         }
         const auto index = tabs.count() == 1 && current()->path.isEmpty()
-            && current()->source->document()->isEmpty() && !current()->source->document()->isModified() ? 0 : -1;
+            && current()->source->document()->isEmpty() && !current()->isDirty() ? 0 : -1;
         if (index == 0) closeTab(index);
         addDocument(canonical, text);
         current()->utf8Bom = bytes.startsWith("\xef\xbb\xbf");
         if (bytes.contains("\r\n")) current()->lineEnding = "\r\n";
         else if (bytes.contains('\r')) current()->lineEnding = "\r";
+        current()->markSaved();
     }
 
 bool Window::save(Document *doc, bool as) {
         auto path = doc->path;
         if (as || path.isEmpty()) path = QFileDialog::getSaveFileName(this, tr("Save File"), path);
         if (path.isEmpty()) return false;
+        const auto destination = QFileInfo(path).canonicalFilePath();
+        for (int i = 0; i < tabs.count() && !destination.isEmpty(); ++i) {
+            const auto *open = static_cast<Document *>(tabs.widget(i));
+            if (open != doc && open->path == destination) {
+                problem(tr("The destination is already open in another tab."));
+                return false;
+            }
+        }
         QSaveFile file(path);
         auto bytes = doc->source->toPlainText().toUtf8();
         if (doc->lineEnding != "\n") bytes.replace("\n", doc->lineEnding);
@@ -183,7 +202,8 @@ bool Window::save(Document *doc, bool as) {
         }
         updateEditorStatus();
         doc->preview->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath() + '/'));
-        doc->source->document()->setModified(false);
+        doc->markSaved();
+        doc->record(tr("Saved %1").arg(doc->path));
         if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         label(doc);
         syncConsole();
@@ -192,37 +212,41 @@ bool Window::save(Document *doc, bool as) {
     }
 
 bool Window::confirm(Document *doc) {
-        if (!doc->source->document()->isModified()) return true;
-        const auto answer = QMessageBox::question(this, tr("Unsaved Changes"),
-            tr("Save changes to %1?").arg(tabs.tabText(tabs.indexOf(doc))),
-            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-        return answer == QMessageBox::Discard || (answer == QMessageBox::Save && save(doc));
-    }
-
-void Window::closeTab(int index) {
-        auto *doc = static_cast<Document *>(tabs.widget(index));
-        if (!doc || !confirm(doc)) return;
-        if (pinnedSplit == doc) pinnedSplit.clear();
-        for (int i = 0; i < tabs.count(); ++i) {
-            auto *panel = static_cast<Document *>(tabs.widget(i));
-            if (panel == doc || panel->splitTarget() == doc) panel->closeCodeSplit();
+        if (!doc->isDirty()) return true;
+        for (;;) {
+            QMessageBox box(QMessageBox::Question, tr("Unsaved Changes"),
+                tr("Save changes to %1?").arg(tabs.tabText(tabs.indexOf(doc))), QMessageBox::NoButton, this);
+            auto *saveButton = doc->path.isEmpty() ? nullptr : box.addButton(QMessageBox::Save);
+            auto *saveAs = box.addButton(tr("Save As…"), QMessageBox::AcceptRole);
+            auto *review = box.addButton(tr("Review Changes…"), QMessageBox::ActionRole);
+            auto *discard = box.addButton(QMessageBox::Discard);
+            box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+            box.exec();
+            auto *answer = box.clickedButton();
+            if (answer == review) {
+                QDialog dialog(this);
+                dialog.setWindowTitle(tr("Review Unsaved Changes"));
+                dialog.resize(900, 480);
+                auto *layout = new QVBoxLayout(&dialog);
+                auto *panes = new QSplitter(&dialog);
+                for (const auto &entry : QList<QPair<QString, QString>>{
+                    {tr("Last Saved"), doc->savedContent()}, {tr("Current"), doc->source->toPlainText()}}) {
+                    auto *pane = new QWidget(panes);
+                    auto *column = new QVBoxLayout(pane);
+                    column->addWidget(new QLabel(entry.first, pane));
+                    auto *text = new QPlainTextEdit(entry.second, pane);
+                    text->setReadOnly(true);
+                    text->setFont(codeFont());
+                    column->addWidget(text);
+                    panes->addWidget(pane);
+                }
+                layout->addWidget(panes);
+                dialog.exec();
+                continue;
+            }
+            return answer == discard || (answer == saveAs && save(doc, true)) ||
+                   (saveButton && answer == saveButton && save(doc));
         }
-        if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
-        tabs.removeTab(index);
-        doc->deleteLater();
-    }
-
-void Window::setMode(bool source, bool preview) {
-        auto *doc = current();
-        if (!doc || (preview && !doc->canPreview())) return;
-        doc->showSource(source);
-        doc->preview->setVisible(preview);
-        if (preview) doc->refresh();
-    }
-
-Window::~Window() {
-    for (int i = 0; i < tabs.count(); ++i)
-        static_cast<Document *>(tabs.widget(i))->closeCodeSplit();
 }
 
 void Window::splitWithFile() {
@@ -231,7 +255,7 @@ void Window::splitWithFile() {
     const auto path = QFileDialog::getOpenFileName(this, tr("Open File in Split"), activeRoot);
     if (path.isEmpty()) return;
     if (first->path.isEmpty() && first->source->document()->isEmpty() &&
-        !first->source->document()->isModified() && tabs.count() == 1) {
+        !first->isDirty() && tabs.count() == 1) {
         openFile(path);
         return;
     }

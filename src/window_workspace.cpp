@@ -30,8 +30,12 @@ void Window::restoreLayout() {
         if (!restoreState(settings.value("dockStateDevelopment").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
-void Window::restoreSession() {
+void Window::restoreSession(bool manual) {
         QSettings settings;
+        if (!manual && !settings.value("startup/restoreEditors", true).toBool()) {
+            recoverDocuments();
+            return;
+        }
         const auto folder = settings.value("folder").toString();
         if (QFileInfo(folder).isDir()) standaloneFolder = folder;
         const auto definition = settings.value("workspace").toString();
@@ -47,10 +51,6 @@ void Window::restoreSession() {
         const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
         if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
         updateContext();
-        if (!settings.value("startup/restoreEditors", true).toBool()) {
-            recoverDocuments();
-            return;
-        }
         const auto sessionKey = QStringLiteral("editorSessions/%1")
             .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
         const auto session = settings.value(sessionKey).toMap();
@@ -81,7 +81,7 @@ void Window::restoreSession() {
         pinnedSplit = documents.value(editorSetting("pinnedSplitFile").toString());
         const int index = editorSetting("activeTab").toInt();
         if (index >= 0 && index < tabs.count()) tabs.setCurrentIndex(index);
-        recoverDocuments();
+        if (!manual) recoverDocuments();
     }
 
 void Window::closeFolder() {
@@ -154,8 +154,7 @@ void Window::closeEvent(QCloseEvent *event) {
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
         settings.setValue("dockStateDevelopment", saveState(1));
-        settings.setValue("folder", standaloneFolder);
-        settings.setValue("workspace", workspace);
+
         QStringList savedPaths;
         QVariantMap splits;
         QVariantMap positions;
@@ -177,11 +176,15 @@ void Window::closeEvent(QCloseEvent *event) {
         }
         const auto sessionKey = QStringLiteral("editorSessions/%1")
             .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
-        settings.setValue(sessionKey, QVariantMap{
-            {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
-            {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()}, {"activeTab", selected}});
-        settings.setValue("projects", projectPaths);
-        settings.setValue("activeProjectRow", projectsView.currentRow());
+        if (!savedPaths.isEmpty() || !activeRoot.isEmpty() || settings.value("startup/restoreEditors", true).toBool()) {
+            settings.setValue("folder", standaloneFolder);
+            settings.setValue("workspace", workspace);
+            settings.setValue(sessionKey, QVariantMap{
+                {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
+                {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()}, {"activeTab", selected}});
+            settings.setValue("projects", projectPaths);
+            settings.setValue("activeProjectRow", projectsView.currentRow());
+        }
         console.stop();
         outline.stop();
         terminal.closeAll();
@@ -366,7 +369,7 @@ static QDir recoveryFolder() {
 }
 
 void Window::checkpoint(Document *doc) {
-    if (!doc->source->document()->isModified()) return;
+    if (!doc->isDirty()) return;
     const auto text = doc->source->toPlainText();
     if (text.size() > 2 * 1024 * 1024) return;
     const auto folder = recoveryFolder();
@@ -393,7 +396,9 @@ void Window::recoverDocuments() {
         addDocument({}, data.value("text").toString());
         auto *doc = current();
         doc->recoveryPath = file;
-        doc->source->document()->setModified(true);
+        doc->markRecovered();
+        doc->record(tr("Recovered from a previous session"));
+        label(doc);
         const auto original = QFileInfo(data.value("path").toString()).fileName();
         if (!original.isEmpty()) tabs.setTabText(tabs.currentIndex(), tr("Recovered %1*").arg(original));
     }
