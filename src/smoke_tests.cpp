@@ -1,38 +1,47 @@
 #include "window.hpp"
 #include <QDockWidget>
 #include <QToolButton>
+#include <cstdio>
 
 int runSmokeTests(QApplication &app, Window &window) {
     if (!window.verifyContexts()) return 5;
     window.show();
+    app.processEvents();
     for (auto *panel : window.findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
         auto *content = panel->widget();
         auto *header = panel->titleBarWidget();
         auto *pin = header ? header->findChild<QToolButton *>("MyEdPanelPin") : nullptr;
-        if (!content || !pin) return 42;
+        const auto fail = [panel](int code, const char *stage) {
+            std::fprintf(stderr, "Panel %s failed at %s (%d)\n", qPrintable(panel->windowTitle()), stage, code);
+            std::fflush(stderr);
+            return code;
+        };
+        if (!content || !pin) return fail(42, "locate content and controls");
         const auto area = window.dockWidgetArea(panel);
         panel->show();
         pin->click();
-        if (panel->isVisible() || panel->isFloating() || panel->widget() != nullptr) return 43;
+        app.processEvents();
+        if (panel->isVisible() || panel->isFloating() || panel->widget() != nullptr) return fail(43, "auto-hide");
         QToolButton *tab = nullptr;
         for (auto *candidate : window.findChildren<QToolButton *>("MyEdPanelTab"))
             if (candidate->text() == panel->windowTitle() && !candidate->isHidden()) tab = candidate;
-        if (!tab) return 44;
+        if (!tab) return fail(44, "locate rail button");
         tab->click();
-        if (!content->isVisible() || content->window() != &window) return 45;
+        app.processEvents();
+        if (!content->isVisible() || content->window() != &window) return fail(45, "reveal overlay");
         pin->click();
-        if (panel->widget() != content || panel->isFloating() || window.dockWidgetArea(panel) != area) return 46;
+        if (panel->widget() != content || panel->isFloating() || window.dockWidgetArea(panel) != area) return fail(46, "pin overlay");
         auto *floating = header->findChild<QToolButton *>("MyEdPanelFloat");
         auto *dismiss = header->findChild<QToolButton *>("MyEdPanelClose");
-        if (!floating || !dismiss) return 47;
+        if (!floating || !dismiss) return fail(47, "locate float and close controls");
         floating->click();
-        if (!panel->isFloating()) return 48;
+        if (!panel->isFloating()) return fail(48, "float");
         floating->click();
-        if (panel->isFloating()) return 49;
+        if (panel->isFloating()) return fail(49, "return to dock");
         dismiss->click();
-        if (panel->isVisible()) return 50;
+        if (panel->isVisible()) return fail(50, "close");
         panel->show();
-        if (!panel->isVisible()) return 51;
+        if (!panel->isVisible()) return fail(51, "reopen");
     }
     window.hide();
     SyntaxDefinition definition;

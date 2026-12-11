@@ -1009,6 +1009,10 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         if (dockWidgetArea(panel) != Qt::NoDockWidgetArea) state->area = dockWidgetArea(panel);
         state->autoHide = true;
         panel->hide();
+        if (panel->isFloating()) {
+            panel->setFloating(false);
+            panel->hide();
+        }
         panel->setTitleBarWidget(nullptr);
         panel->setWidget(nullptr);
         overlayLayout->addWidget(bar);
@@ -1023,8 +1027,8 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
             *railAction = action;
         }
         rail->addAction(*railAction);
-        tab->show();
         rail->show();
+        tab->show();
         pin->setText(QStringLiteral("⊙"));
         pin->setToolTip(tr("Pin Panel"));
         pin->setAccessibleName(tr("Pin Panel"));
