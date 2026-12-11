@@ -1,7 +1,40 @@
 #include "window.hpp"
+#include <QDockWidget>
+#include <QToolButton>
 
 int runSmokeTests(QApplication &app, Window &window) {
     if (!window.verifyContexts()) return 5;
+    window.show();
+    for (auto *panel : window.findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+        auto *content = panel->widget();
+        auto *header = panel->titleBarWidget();
+        auto *pin = header ? header->findChild<QToolButton *>("MyEdPanelPin") : nullptr;
+        if (!content || !pin) return 42;
+        const auto area = window.dockWidgetArea(panel);
+        panel->show();
+        pin->click();
+        if (panel->isVisible() || panel->isFloating() || panel->widget() != nullptr) return 43;
+        QToolButton *tab = nullptr;
+        for (auto *candidate : window.findChildren<QToolButton *>("MyEdPanelTab"))
+            if (candidate->text() == panel->windowTitle() && !candidate->isHidden()) tab = candidate;
+        if (!tab) return 44;
+        tab->click();
+        if (!content->isVisible() || content->window() != &window) return 45;
+        pin->click();
+        if (panel->widget() != content || panel->isFloating() || window.dockWidgetArea(panel) != area) return 46;
+        auto *floating = header->findChild<QToolButton *>("MyEdPanelFloat");
+        auto *dismiss = header->findChild<QToolButton *>("MyEdPanelClose");
+        if (!floating || !dismiss) return 47;
+        floating->click();
+        if (!panel->isFloating()) return 48;
+        floating->click();
+        if (panel->isFloating()) return 49;
+        dismiss->click();
+        if (panel->isVisible()) return 50;
+        panel->show();
+        if (!panel->isVisible()) return 51;
+    }
+    window.hide();
     SyntaxDefinition definition;
     const QJsonObject syntax{{"schemaVersion", 1}, {"id", "myed-test"}, {"name", "MyEd Test"},
         {"extensions", QJsonArray{"myed-test"}}, {"keywords", QJsonArray{"sample"}}};

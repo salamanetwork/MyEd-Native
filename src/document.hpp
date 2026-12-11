@@ -122,6 +122,15 @@ public:
     void showSource(bool show) { editors->setVisible(show); }
     void replay(bool redo) { focusedDocument()->source->replay(redo, focusedEditor()); }
     const QString &savedContent() const { return savedText; }
+    bool hasFormatChanges() const { return lineEnding != savedLineEnding || utf8Bom != savedBom; }
+    QString formatChanges() const {
+        const auto ending = [](const QByteArray &value) {
+            return value == "\r\n" ? QStringLiteral("CRLF") : value == "\r" ? QStringLiteral("CR") : QStringLiteral("LF");
+        };
+        return tr("File format: %1, %2 → %3, %4").arg(ending(savedLineEnding),
+            savedBom ? tr("UTF-8 with BOM") : tr("UTF-8"),
+            ending(lineEnding), utf8Bom ? tr("UTF-8 with BOM") : tr("UTF-8"));
+    }
     bool isDirty() const {
         return source->toPlainText() != savedText || lineEnding != savedLineEnding || utf8Bom != savedBom;
     }
@@ -143,6 +152,7 @@ public:
     QString recoveryPath;
     QTimer recoveryTimer;
     QByteArray lineEnding = "\n";
+    QByteArray diskFingerprint;
     bool utf8Bom = false;
     Editor *source;
     QTextBrowser *preview;

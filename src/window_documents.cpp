@@ -1,6 +1,7 @@
 #include "window.hpp"
 
 #include <QDialog>
+#include <QCryptographicHash>
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QDialogButtonBox>
@@ -134,7 +135,8 @@ void Window::label(Document *doc) {
             if (!dirty && !doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
         const auto name = doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName();
-        tabs.setTabText(tabs.indexOf(doc), name + (doc->isDirty() ? "*" : ""));
+        tabs.setTabText(tabs.indexOf(doc), (doc->property("myedPinnedTab").toBool() ? QStringLiteral("◆ ") : QString())
+            + name + (doc->isDirty() ? "*" : ""));
         updateTitle();
     }
 
@@ -172,6 +174,7 @@ void Window::openFile(const QString &path, bool report) {
         if (bytes.contains("\r\n")) current()->lineEnding = "\r\n";
         else if (bytes.contains('\r')) current()->lineEnding = "\r";
         current()->markSaved();
+        current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     }
 
 bool Window::save(Document *doc, bool as) {
@@ -184,6 +187,32 @@ bool Window::save(Document *doc, bool as) {
             if (open != doc && open->path == destination) {
                 problem(tr("The destination is already open in another tab."));
                 return false;
+            }
+        }
+        if (destination == doc->path && !destination.isEmpty() && !doc->diskFingerprint.isEmpty()) {
+            QFile disk(path);
+            if (!disk.open(QIODevice::ReadOnly)) { problem(disk.errorString()); return false; }
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            if (!hash.addData(&disk)) { problem(tr("Could not check the file on disk.")); return false; }
+            if (hash.result() != doc->diskFingerprint) {
+                QMessageBox conflict(QMessageBox::Warning, tr("File Changed on Disk"),
+                    tr("The file changed outside MyEd since it was opened or saved."), QMessageBox::NoButton, this);
+                auto *compare = conflict.addButton(tr("Compare…"), QMessageBox::ActionRole);
+                auto *copy = conflict.addButton(tr("Save a Copy…"), QMessageBox::ActionRole);
+                auto *overwrite = conflict.addButton(tr("Overwrite"), QMessageBox::DestructiveRole);
+                conflict.setDefaultButton(conflict.addButton(QMessageBox::Cancel));
+                conflict.exec();
+                if (conflict.clickedButton() == compare && disk.size() <= 4 * 1024 * 1024 && disk.seek(0)) {
+                    QStringDecoder decode(QStringDecoder::Utf8);
+                    auto diskText = decode(disk.readAll());
+                    if (!decode.hasError() && !diskText.contains(QChar::Null)) {
+                        diskText.replace("\r\n", "\n");
+                        showComparison(doc, diskText, tr("File on Disk"), true);
+                    }
+                }
+                disk.close();
+                if (conflict.clickedButton() == copy) return save(doc, true);
+                if (conflict.clickedButton() != overwrite) return false;
             }
         }
         QSaveFile file(path);
@@ -202,6 +231,7 @@ bool Window::save(Document *doc, bool as) {
         }
         updateEditorStatus();
         doc->preview->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath() + '/'));
+        doc->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
         doc->markSaved();
         doc->record(tr("Saved %1").arg(doc->path));
         if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
@@ -214,6 +244,10 @@ bool Window::save(Document *doc, bool as) {
 bool Window::confirm(Document *doc) {
         if (!doc->isDirty()) return true;
         for (;;) {
+            if (!doc->isDirty()) return true;
+            const auto reviewedText = doc->source->toPlainText();
+            const auto reviewedEnding = doc->lineEnding;
+            const bool reviewedBom = doc->utf8Bom;
             QMessageBox box(QMessageBox::Question, tr("Unsaved Changes"),
                 tr("Save changes to %1?").arg(tabs.tabText(tabs.indexOf(doc))), QMessageBox::NoButton, this);
             auto *saveButton = doc->path.isEmpty() ? nullptr : box.addButton(QMessageBox::Save);
@@ -224,26 +258,12 @@ bool Window::confirm(Document *doc) {
             box.exec();
             auto *answer = box.clickedButton();
             if (answer == review) {
-                QDialog dialog(this);
-                dialog.setWindowTitle(tr("Review Unsaved Changes"));
-                dialog.resize(900, 480);
-                auto *layout = new QVBoxLayout(&dialog);
-                auto *panes = new QSplitter(&dialog);
-                for (const auto &entry : QList<QPair<QString, QString>>{
-                    {tr("Last Saved"), doc->savedContent()}, {tr("Current"), doc->source->toPlainText()}}) {
-                    auto *pane = new QWidget(panes);
-                    auto *column = new QVBoxLayout(pane);
-                    column->addWidget(new QLabel(entry.first, pane));
-                    auto *text = new QPlainTextEdit(entry.second, pane);
-                    text->setReadOnly(true);
-                    text->setFont(codeFont());
-                    column->addWidget(text);
-                    panes->addWidget(pane);
-                }
-                layout->addWidget(panes);
-                dialog.exec();
+                showComparison(doc, doc->savedContent(), tr("Last Saved"), true);
                 continue;
             }
+            if ((answer == discard || answer == saveAs || (saveButton && answer == saveButton)) &&
+                (doc->source->toPlainText() != reviewedText || doc->lineEnding != reviewedEnding ||
+                 doc->utf8Bom != reviewedBom)) continue;
             return answer == discard || (answer == saveAs && save(doc, true)) ||
                    (saveButton && answer == saveButton && save(doc));
         }

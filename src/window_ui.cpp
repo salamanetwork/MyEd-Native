@@ -3,6 +3,9 @@
 #include <QActionGroup>
 #include <QKeySequenceEdit>
 #include <QCursor>
+#include <QScreen>
+#include <QFrame>
+#include <QWidgetAction>
 
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -41,6 +44,7 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QTreeView>
@@ -420,6 +424,72 @@ Window::Window() : outline(this) {
             problemsDock->show();
             terminalDock->show();
         };
+        auto *hoverPanels = dockMenu->addAction(tr("Reveal Auto Hide Panels on Hover"));
+        hoverPanels->setCheckable(true);
+        hoverPanels->setChecked(QSettings().value("panels/hover", true).toBool());
+        connect(hoverPanels, &QAction::toggled, this, [](bool on) { QSettings().setValue("panels/hover", on); });
+        dockMenu->addAction(tr("Reset Panels"), this, [this, dockPanels] {
+            for (auto *panel : dockPanels)
+                if (auto *reset = panel->findChild<QAction *>("MyEdResetPanel")) reset->trigger();
+            restoreState(defaultLayout, 1);
+        });
+        const auto revealFile = [this] {
+            if (!current() || current()->path.isEmpty()) return;
+            const auto index = model.index(current()->path);
+            if (!index.isValid()) return;
+            tree.setCurrentIndex(index);
+            tree.scrollTo(index);
+        };
+        dockMenu->addAction(tr("Reveal Current File in Project"), this, [folders, revealFile] {
+            folders->show();
+            folders->raise();
+            revealFile();
+        });
+        auto *trackFile = dockMenu->addAction(tr("Track Current File in Project"));
+        trackFile->setCheckable(true);
+        trackFile->setChecked(QSettings().value("panels/trackFile", false).toBool());
+        connect(trackFile, &QAction::toggled, this, [revealFile](bool on) {
+            QSettings().setValue("panels/trackFile", on);
+            if (on) revealFile();
+        });
+        connect(&tabs, &QTabWidget::currentChanged, this, [trackFile, revealFile] {
+            if (trackFile->isChecked()) revealFile();
+        });
+        view->addAction(tr("Search Open Tabs…"), QKeySequence("Ctrl+Alt+O"), this, [this] {
+            QDialog dialog(this);
+            dialog.setWindowTitle(tr("Open Tabs"));
+            dialog.resize(600, 380);
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *search = new QLineEdit(&dialog);
+            search->setPlaceholderText(tr("Filter open tabs…"));
+            layout->addWidget(search);
+            auto *files = new QListWidget(&dialog);
+            for (int i = 0; i < tabs.count(); ++i) {
+                auto *doc = static_cast<Document *>(tabs.widget(i));
+                auto *entry = new QListWidgetItem(doc->path.isEmpty() ? tabs.tabText(i) : doc->path, files);
+                entry->setData(Qt::UserRole, i);
+            }
+            layout->addWidget(files);
+            const auto filter = [files, search] {
+                QListWidgetItem *first = nullptr;
+                for (int i = 0; i < files->count(); ++i) {
+                    auto *entry = files->item(i);
+                    entry->setHidden(!entry->text().contains(search->text(), Qt::CaseInsensitive));
+                    if (!first && !entry->isHidden()) first = entry;
+                }
+                files->setCurrentItem(first);
+            };
+            connect(search, &QLineEdit::textChanged, &dialog, filter);
+            const auto activate = [this, files, &dialog] {
+                if (!files->currentItem()) return;
+                tabs.setCurrentIndex(files->currentItem()->data(Qt::UserRole).toInt());
+                dialog.accept();
+            };
+            connect(search, &QLineEdit::returnPressed, &dialog, activate);
+            connect(files, &QListWidget::itemActivated, &dialog, activate);
+            filter();
+            dialog.exec();
+        });
         auto *focusMode = view->addAction(tr("Focus Mode"));
         focusMode->setCheckable(true);
         auto beforeFocus = std::make_shared<QByteArray>();
@@ -601,19 +671,33 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             if (current()) QMessageBox::information(this, tr("Document History"),
                 current()->focusedDocument()->trail.join('\n'));
         });
+        auto *pinTab = file->addAction(tr("Pin Current Tab"));
+        pinTab->setCheckable(true);
+        connect(file, &QMenu::aboutToShow, this, [this, pinTab] {
+            const QSignalBlocker blocker(pinTab);
+            pinTab->setEnabled(current());
+            pinTab->setChecked(current() && current()->property("myedPinnedTab").toBool());
+        });
+        connect(pinTab, &QAction::toggled, this, [this](bool pinned) {
+            if (!current()) return;
+            current()->setProperty("myedPinnedTab", pinned);
+            if (pinned) tabs.tabBar()->moveTab(tabs.currentIndex(), 0);
+            label(current());
+        });
         file->addAction(tr("Close Other Tabs"), this, [this] {
             const auto *keep = current();
             for (int i = tabs.count() - 1; i >= 0; --i) {
-                if (tabs.widget(i) == keep) continue;
+                if (tabs.widget(i) == keep || tabs.widget(i)->property("myedPinnedTab").toBool()) continue;
                 const int count = tabs.count();
                 closeTab(i);
                 if (tabs.count() == count) break;
             }
         });
         file->addAction(tr("Close All Tabs"), this, [this] {
-            while (tabs.count()) {
+            for (int i = tabs.count() - 1; i >= 0; --i) {
+                if (tabs.widget(i)->property("myedPinnedTab").toBool()) continue;
                 const int count = tabs.count();
-                closeTab(count - 1);
+                closeTab(i);
                 if (tabs.count() == count) break;
             }
         });
@@ -652,6 +736,31 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         auto *go = new QMenu(tr("&Go"), this);
         menuBar()->insertMenu(lsp->menuAction(), go);
         go->addAction(palette);
+        const auto bookmarksKey = [this] {
+            if (!current() || current()->focusedDocument()->path.isEmpty()) return QString();
+            return QStringLiteral("bookmarks/%1")
+                .arg(QString::fromLatin1(current()->focusedDocument()->path.toUtf8().toHex()));
+        };
+        go->addAction(tr("Toggle Bookmark"), this, [this, bookmarksKey] {
+            const auto key = bookmarksKey();
+            if (key.isEmpty()) return;
+            const int line = current()->focusedEditor()->textCursor().blockNumber() + 1;
+            QSettings settings;
+            auto lines = settings.value(key).toStringList();
+            if (!lines.removeOne(QString::number(line))) lines.append(QString::number(line));
+            settings.setValue(key, lines);
+            statusBar()->showMessage(tr("Bookmark updated at line %1.").arg(line), 3000);
+        });
+        go->addAction(tr("Go to Bookmark…"), this, [this, bookmarksKey] {
+            const auto key = bookmarksKey();
+            if (key.isEmpty()) return;
+            const auto lines = QSettings().value(key).toStringList();
+            if (lines.isEmpty()) { statusBar()->showMessage(tr("This file has no bookmarks."), 3000); return; }
+            bool selected = false;
+            const auto line = QInputDialog::getItem(this, tr("Bookmarks"), tr("Line"), lines, 0, false, &selected);
+            if (selected) navigatePosition(line.toInt() - 1, 0);
+        });
+
         go->addAction(tr("Quick Open…"), QKeySequence("Ctrl+P"), this, [this] { quickOpen(); });
         go->addAction(tr("Go to Line…"), QKeySequence("Ctrl+G"), this, [this] {
             auto *doc = current();
@@ -797,72 +906,185 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     row->setContentsMargins(6, 0, 2, 0);
     row->addWidget(new QLabel(title, bar), 1);
     auto *pin = button(bar, QStringLiteral("−"), tr("Auto Hide"));
+    pin->setObjectName("MyEdPanelPin");
     auto *floating = button(bar, QStringLiteral("↗"), tr("Toggle Floating"));
+    floating->setObjectName("MyEdPanelFloat");
     auto *dismiss = button(bar, QStringLiteral("×"), tr("Close Panel"));
+    dismiss->setObjectName("MyEdPanelClose");
     row->addWidget(pin);
     row->addWidget(floating);
     row->addWidget(dismiss);
     panel->setTitleBarWidget(bar);
 
-    auto *tab = button(statusBar(), title, tr("Reveal %1").arg(title));
-    statusBar()->addPermanentWidget(tab);
-    tab->hide();
-    struct PanelState { Qt::DockWidgetArea area; bool autoHide = false, pinnedOpen = false; };
+    auto *overlay = new QFrame(centralWidget());
+    overlay->setObjectName("MyEdPanelOverlay");
+    overlay->setFrameShape(QFrame::StyledPanel);
+    overlay->setAutoFillBackground(true);
+    auto *overlayLayout = new QVBoxLayout(overlay);
+    overlayLayout->setContentsMargins(1, 1, 1, 1);
+    overlayLayout->setSpacing(0);
+    overlay->hide();
+
+    struct PanelState { Qt::DockWidgetArea area; bool autoHide = false, held = false; };
     auto state = std::make_shared<PanelState>(PanelState{area});
+    auto *tab = button(this, title, tr("Reveal %1").arg(title));
+    tab->setObjectName("MyEdPanelTab");
+    tab->hide();
     auto *timer = new QTimer(panel);
-    timer->setInterval(120);
-    const auto showOverlay = [this, panel, state] {
-        auto *editor = centralWidget();
-        if (!editor || panel->isVisible()) return;
-        const int width = qMin(editor->width(), 440);
-        const int height = qMin(editor->height(), 300);
-        const auto origin = editor->mapToGlobal(QPoint(
-            state->area == Qt::RightDockWidgetArea ? editor->width() - width : 0,
-            state->area == Qt::BottomDockWidgetArea ? editor->height() - height : 0));
-        panel->setGeometry(QRect(origin, QSize(width, height)));
-        panel->show();
-        panel->raise();
+    timer->setInterval(90);
+    const auto railFor = [this](Qt::DockWidgetArea edge) {
+        const auto name = QStringLiteral("MyEdPanelRail%1").arg(int(edge));
+        if (auto *existing = findChild<QToolBar *>(name)) return existing;
+        auto *rail = new QToolBar(this);
+        rail->setObjectName(name);
+        rail->setMovable(false);
+        rail->setFloatable(false);
+        const auto area = edge == Qt::LeftDockWidgetArea ? Qt::LeftToolBarArea
+            : edge == Qt::RightDockWidgetArea ? Qt::RightToolBarArea
+            : edge == Qt::TopDockWidgetArea ? Qt::TopToolBarArea : Qt::BottomToolBarArea;
+        addToolBar(area, rail);
+        rail->hide();
+        return rail;
     };
-    connect(timer, &QTimer::timeout, panel, [panel, tab, state, showOverlay] {
-        if (tab->underMouse() && !panel->isVisible()) showOverlay();
-        else if (panel->isVisible() && !state->pinnedOpen && !tab->underMouse() &&
-            !panel->frameGeometry().contains(QCursor::pos()) && !panel->isActiveWindow()) panel->hide();
+    auto railAction = std::make_shared<QPointer<QAction>>();
+    const auto showOverlay = [this, overlay, state] {
+        auto *editor = centralWidget();
+        if (!editor || !isVisible() || isMinimized()) return;
+        for (auto *other : editor->findChildren<QFrame *>("MyEdPanelOverlay", Qt::FindDirectChildrenOnly))
+            if (other != overlay) other->hide();
+        const bool vertical = state->area == Qt::LeftDockWidgetArea || state->area == Qt::RightDockWidgetArea;
+        const int width = vertical ? qMin(editor->width(), 440) : editor->width();
+        const int height = vertical ? editor->height() : qMin(editor->height(), 300);
+        overlay->setGeometry(state->area == Qt::RightDockWidgetArea ? editor->width() - width : 0,
+            state->area == Qt::BottomDockWidgetArea ? editor->height() - height : 0, width, height);
+        overlay->show();
+        overlay->raise();
+    };
+    auto leaveTicks = std::make_shared<int>(0);
+    connect(timer, &QTimer::timeout, panel, [this, overlay, tab, state, showOverlay, leaveTicks] {
+        if (isMinimized() || !isVisible()) { overlay->hide(); state->held = false; return; }
+        if (tab->underMouse() && !overlay->isVisible() && QSettings().value("panels/hover", true).toBool()) {
+            state->held = false;
+            showOverlay();
+        }
+        if (!overlay->isVisible() || state->held || tab->underMouse() || overlay->underMouse()) {
+            *leaveTicks = 0;
+        } else if (++*leaveTicks >= 4) {
+            overlay->hide();
+        }
     });
-    connect(tab, &QToolButton::clicked, panel, [panel, state, showOverlay] {
-        if (state->pinnedOpen) { state->pinnedOpen = false; panel->hide(); }
-        else { state->pinnedOpen = true; showOverlay(); panel->activateWindow(); }
+    connect(tab, &QToolButton::clicked, panel, [overlay, state, showOverlay, content] {
+        if (overlay->isVisible() && state->held) { state->held = false; overlay->hide(); return; }
+        state->held = true;
+        showOverlay();
+        content->setFocus();
     });
-    const auto pinPanel = [this, panel, pin, tab, timer, state] {
-        state->autoHide = false;
-        state->pinnedOpen = false;
+
+    const auto pinPanel = [this, panel, bar, pin, timer, state, overlay, content, railAction, railFor] {
         timer->stop();
-        tab->hide();
+        overlay->hide();
+        state->autoHide = false;
+        state->held = false;
+        if (*railAction) {
+            auto *rail = railFor(state->area);
+            rail->removeAction(*railAction);
+            if (rail->actions().isEmpty()) rail->hide();
+        }
+        content->setParent(panel);
+        bar->setParent(panel);
+        panel->setWidget(content);
+        panel->setTitleBarWidget(bar);
         panel->setFloating(false);
         addDockWidget(state->area, panel);
         pin->setText(QStringLiteral("−"));
         pin->setToolTip(tr("Auto Hide"));
         pin->setAccessibleName(tr("Auto Hide"));
+        bar->show();
+        content->show();
         panel->show();
     };
-    connect(pin, &QToolButton::clicked, panel, [this, panel, pin, tab, timer, state, pinPanel] {
+    connect(pin, &QToolButton::clicked, panel,
+        [this, panel, bar, pin, tab, timer, state, overlayLayout, content, railAction, railFor, pinPanel] {
         if (state->autoHide) { pinPanel(); return; }
         if (dockWidgetArea(panel) != Qt::NoDockWidgetArea) state->area = dockWidgetArea(panel);
         state->autoHide = true;
-        panel->setFloating(true);
         panel->hide();
+        panel->setTitleBarWidget(nullptr);
+        panel->setWidget(nullptr);
+        overlayLayout->addWidget(bar);
+        overlayLayout->addWidget(content, 1);
+        bar->show();
+        content->show();
+        auto *rail = railFor(state->area);
+        // QWidgetAction owns its widget, so retain the action instead of recreating the tab.
+        if (!*railAction) {
+            auto *action = new QWidgetAction(panel);
+            action->setDefaultWidget(tab);
+            *railAction = action;
+        }
+        rail->addAction(*railAction);
         tab->show();
+        rail->show();
         pin->setText(QStringLiteral("⊙"));
         pin->setToolTip(tr("Pin Panel"));
         pin->setAccessibleName(tr("Pin Panel"));
         timer->start();
     });
+    auto *resetPanel = new QAction(panel);
+    resetPanel->setObjectName("MyEdResetPanel");
+    connect(resetPanel, &QAction::triggered, panel, [state, area, pinPanel] {
+        if (state->autoHide && state->area != area) pinPanel();
+        state->area = area;
+        pinPanel();
+    });
+    auto *edges = new QMenu(tab);
+    for (const auto &[name, edge] : QList<QPair<QString, Qt::DockWidgetArea>>{
+        {tr("Left"), Qt::LeftDockWidgetArea}, {tr("Right"), Qt::RightDockWidgetArea},
+        {tr("Bottom"), Qt::BottomDockWidgetArea}, {tr("Top"), Qt::TopDockWidgetArea}}) {
+        edges->addAction(name, panel, [this, panel, pin, state, pinPanel, edge] {
+            const bool autoHide = state->autoHide;
+            if (autoHide) pinPanel();
+            state->area = edge;
+            panel->setFloating(false);
+            addDockWidget(edge, panel);
+            if (autoHide) pin->click();
+        });
+    }
+    for (auto *target : {static_cast<QWidget *>(tab), bar}) {
+        target->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(target, &QWidget::customContextMenuRequested, edges,
+            [target, edges](const QPoint &point) { edges->popup(target->mapToGlobal(point)); });
+    }
     connect(floating, &QToolButton::clicked, panel, [panel, state, pinPanel] {
         if (state->autoHide) pinPanel();
         panel->setFloating(!panel->isFloating());
     });
-    connect(dismiss, &QToolButton::clicked, panel, [panel, state] {
-        state->pinnedOpen = false;
+    connect(dismiss, &QToolButton::clicked, panel, [panel, state, pinPanel] {
+        if (state->autoHide) pinPanel();
         panel->hide();
+    });
+    connect(panel, &QDockWidget::visibilityChanged, panel, [panel, state, showOverlay](bool visible) {
+        if (!visible || !state->autoHide) return;
+        QTimer::singleShot(0, panel, [panel, state, showOverlay] {
+            if (!state->autoHide || !panel->isVisible()) return;
+            panel->hide();
+            state->held = true;
+            showOverlay();
+        });
+    });
+    const auto keepOnScreen = [this, panel] {
+        if (!panel->isFloating() || !screen()) return;
+        const auto frame = panel->frameGeometry();
+        for (const auto *display : QGuiApplication::screens())
+            if (display->availableGeometry().intersected(frame).size().width() >= 80 &&
+                display->availableGeometry().intersected(frame).size().height() >= 40) return;
+        panel->move(screen()->availableGeometry().topLeft() + QPoint(40, 40));
+    };
+    connect(panel, &QDockWidget::topLevelChanged, panel, [panel, keepOnScreen] {
+        QTimer::singleShot(0, panel, keepOnScreen);
+    });
+    connect(qApp, &QGuiApplication::screenRemoved, panel, [panel, keepOnScreen] {
+        QTimer::singleShot(0, panel, keepOnScreen);
     });
     return panel;
 }
@@ -917,6 +1139,8 @@ void Window::configureShortcuts(bool interactive) {
     auto *clear = buttons->addButton(tr("Remove"), QDialogButtonBox::ActionRole);
     auto *reset = buttons->addButton(tr("Reset Selected"), QDialogButtonBox::ResetRole);
     auto *resetAll = buttons->addButton(tr("Reset All"), QDialogButtonBox::ResetRole);
+    auto *importKeys = buttons->addButton(tr("Import…"), QDialogButtonBox::ActionRole);
+    auto *exportKeys = buttons->addButton(tr("Export…"), QDialogButtonBox::ActionRole);
     layout->addWidget(buttons);
     const auto keysFor = [&](const Command &command) {
         if (overrides.contains(command.key)) return QStringList{overrides.value(command.key).toString()};
@@ -965,6 +1189,57 @@ void Window::configureShortcuts(bool interactive) {
     connect(clear, &QPushButton::clicked, &dialog, [&] { change(false, {}); editor->clear(); });
     connect(reset, &QPushButton::clicked, &dialog, [&] { change(true, {}); });
     connect(resetAll, &QPushButton::clicked, &dialog, [&] { overrides.clear(); refresh(); });
+    connect(exportKeys, &QPushButton::clicked, &dialog, [&] {
+        const auto path = QFileDialog::getSaveFileName(&dialog, tr("Export Keyboard Shortcuts"),
+            QStringLiteral("MyEd-shortcuts.json"), tr("JSON files (*.json)"));
+        if (path.isEmpty()) return;
+        QSaveFile file(path);
+        const auto bytes = QJsonDocument(QJsonObject::fromVariantMap(overrides)).toJson();
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+            problem(file.errorString());
+    });
+    connect(importKeys, &QPushButton::clicked, &dialog, [&] {
+        const auto path = QFileDialog::getOpenFileName(&dialog, tr("Import Keyboard Shortcuts"),
+            {}, tr("JSON files (*.json)"));
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 256 * 1024) {
+            problem(tr("Could not read the shortcut file."));
+            return;
+        }
+        const auto data = QJsonDocument::fromJson(file.readAll());
+        if (!data.isObject()) { problem(tr("Invalid shortcut file.")); return; }
+        const auto object = data.object();
+        const auto previous = overrides;
+        for (const auto &command : commands) {
+            const auto value = object.value(command.key);
+            if (value.isUndefined()) continue;
+            if (!value.isString() || (!value.toString().isEmpty() && sequence(value.toString()).isEmpty())) {
+                overrides = previous;
+                problem(tr("Invalid shortcut for %1.").arg(command.key));
+                return;
+            }
+            overrides.insert(command.key, value.toString());
+        }
+        for (const auto &command : commands) {
+            if (!overrides.contains(command.key) || overrides.value(command.key) == previous.value(command.key)) continue;
+            const auto key = sequence(overrides.value(command.key));
+            if (key.isEmpty()) continue;
+            for (const auto &other : commands) {
+                if (other.key == command.key) continue;
+                for (const auto &value : keysFor(other)) {
+                    const auto otherKey = sequence(value);
+                    if (otherKey.isEmpty()) continue;
+                    if (key.matches(otherKey) == QKeySequence::NoMatch &&
+                        otherKey.matches(key) == QKeySequence::NoMatch) continue;
+                    overrides = previous;
+                    problem(tr("Import conflicts with %1.").arg(other.key));
+                    return;
+                }
+            }
+        }
+        refresh();
+    });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted) return;

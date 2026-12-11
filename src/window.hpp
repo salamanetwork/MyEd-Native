@@ -101,6 +101,7 @@ private:
     void quickOpen(bool palette = false, const QString &initial = {}, bool searchContents = false);
     QPointer<QDialog> quickPopup;
     void compareDocument(const QString &base);
+    void showComparison(Document *doc, const QString &previous, const QString &title, bool review);
     void newWorkspaceFile();
     void splitWithFile();
     void webSearch();

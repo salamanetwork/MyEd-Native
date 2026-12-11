@@ -645,8 +645,12 @@ void Window::compareDocument(const QString &base) {
         return;
     }
     previous.replace("\r\n", "\n");
+    showComparison(doc, previous, title, false);
+}
+
+void Window::showComparison(Document *doc, const QString &previous, const QString &title, bool review) {
     const auto currentText = doc->source->toPlainText();
-    if (previous == currentText) { statusBar()->showMessage(tr("No differences."), 4000); return; }
+    if (!review && previous == currentText) { statusBar()->showMessage(tr("No differences."), 4000); return; }
     const auto before = previous.split('\n'), after = currentText.split('\n');
     const int n = int(before.size()), m = int(after.size());
     if (qint64(n + 1) * (m + 1) > 4'000'000 ||
@@ -663,9 +667,14 @@ void Window::compareDocument(const QString &base) {
                 : qMax(lengths[(i + 1) * stride + j], lengths[i * stride + j + 1]);
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Compare %1").arg(QFileInfo(doc->path).fileName()));
+    dialog.setWindowTitle(review ? tr("Review Unsaved Changes")
+                                 : tr("Compare %1").arg(QFileInfo(doc->path).fileName()));
     dialog.resize(1024, 650);
     auto *layout = new QVBoxLayout(&dialog);
+    if (review && doc->hasFormatChanges()) {
+        auto *format = new QLabel(doc->formatChanges(), &dialog);
+        layout->addWidget(format);
+    }
     auto *split = new QSplitter(&dialog);
     auto makeSide = [&](const QString &label) {
         auto *side = new QWidget(split);
@@ -681,41 +690,120 @@ void Window::compareDocument(const QString &base) {
     };
     auto *left = makeSide(title), *right = makeSide(tr("Current editor"));
     layout->addWidget(split);
-    QTextCursor oldCursor(left->document()), newCursor(right->document());
-    QList<int> locations;
+    if (previous.endsWith('\n') != currentText.endsWith('\n')) {
+        layout->insertWidget(0, new QLabel(currentText.endsWith('\n')
+            ? tr("Final newline added") : tr("Final newline removed"), &dialog));
+    }
+    struct DiffRow { QString oldText, newText; int oldLine = 0, newLine = 0, hunk = -1; };
     struct Hunk { int first, count; QStringList saved; };
+    QList<DiffRow> rows;
     QList<Hunk> hunks;
-    qsizetype row = 0;
-    const bool dark = palette().base().color().lightness() < 128;
-    const auto line = [&](const QString &a, const QString &b, bool changed) {
-        if (row) { oldCursor.insertBlock(); newCursor.insertBlock(); }
-        QTextBlockFormat oldFormat, newFormat;
-        if (changed) {
-            oldFormat.setBackground(QColor(dark ? "#49272c" : "#ffe2e4"));
-            newFormat.setBackground(QColor(dark ? "#204432" : "#ddf5e4"));
-
-        }
-        oldCursor.setBlockFormat(oldFormat);
-        newCursor.setBlockFormat(newFormat);
-        oldCursor.insertText(a);
-        newCursor.insertText(b);
-        ++row;
-    };
+    QHash<QString, int> removals, additions;
     for (int i = 0, j = 0; i < n || j < m;) {
-        if (i < n && j < m && before[i] == after[j]) { line(before[i++], after[j++], false); continue; }
-        const int first = j;
+        if (i < n && j < m && before[i] == after[j]) {
+            rows.append(DiffRow{before[i], after[j], i + 1, j + 1});
+            ++i;
+            ++j;
+            continue;
+        }
+        const int firstOld = i, first = j;
         QStringList removed, added;
         while (i < n || j < m) {
             if (i < n && j < m && before[i] == after[j]) break;
-            if (i == n || (j < m && lengths[i * stride + j + 1] > lengths[(i + 1) * stride + j]))
+            if (i == n || (j < m && lengths[i * stride + j + 1] > lengths[(i + 1) * stride + j])) {
+                ++additions[after[j]];
                 added.append(after[j++]);
-            else removed.append(before[i++]);
+            } else {
+                ++removals[before[i]];
+                removed.append(before[i++]);
+            }
         }
-        locations.append(int(row));
+        const int hunk = int(hunks.size());
         hunks.append(Hunk{first, j - first, removed});
         for (qsizetype k = 0; k < qMax(removed.size(), added.size()); ++k)
-            line(removed.value(k), added.value(k), true);
+            rows.append(DiffRow{removed.value(k), added.value(k),
+                k < removed.size() ? firstOld + int(k) + 1 : 0,
+                k < added.size() ? first + int(k) + 1 : 0, hunk});
     }
+
+    auto *options = new QHBoxLayout;
+    auto *unified = new QCheckBox(tr("Unified view"), &dialog);
+    auto *hideContext = new QCheckBox(tr("Hide unchanged lines"), &dialog);
+    auto *hideWhitespace = new QCheckBox(tr("Hide whitespace-only changes"), &dialog);
+    options->addWidget(unified);
+    options->addWidget(hideContext);
+    options->addWidget(hideWhitespace);
+    options->addStretch();
+    layout->insertLayout(review && doc->hasFormatChanges() ? 1 : 0, options);
+    QList<int> locations;
+    QList<int> visibleHunks;
+    const bool dark = palette().base().color().lightness() < 128;
+    const auto spaces = [](QString text) {
+        text.replace(' ', QChar(0x00b7));
+        text.replace('\t', QChar(0x2192));
+        return text;
+    };
+    const auto withoutWhitespace = [](QString text) {
+        return text.remove(QRegularExpression(QStringLiteral("\\s+")));
+    };
+    const auto moved = [&](const QString &line) {
+        return !line.trimmed().isEmpty() && removals.value(line) == 1 && additions.value(line) == 1;
+    };
+    const auto draw = [&](QTextCursor &cursor, int &count, const QString &text, int number, bool changed,
+                          bool added, qsizetype start, qsizetype end, bool isMoved) {
+        if (count++) cursor.insertBlock();
+        QTextBlockFormat block;
+        if (changed && number) block.setBackground(QColor(added ? (dark ? "#204432" : "#ddf5e4")
+                                                                : (dark ? "#49272c" : "#ffe2e4")));
+        cursor.setBlockFormat(block);
+        cursor.setCharFormat(QTextCharFormat());
+        if (!number) return;
+        cursor.insertText(QStringLiteral("%1 %2  ").arg(changed ? (added ? "+" : "−") : " ").arg(number, 5));
+        if (changed && start < end) {
+            cursor.insertText(text.left(start));
+            QTextCharFormat highlight;
+            highlight.setBackground(QColor(added ? (dark ? "#347453" : "#9ce5b1")
+                                                 : (dark ? "#8b424e" : "#ffacb5")));
+            cursor.insertText(spaces(text.mid(start, end - start)), highlight);
+            cursor.insertText(text.mid(end), QTextCharFormat());
+        } else cursor.insertText(text);
+        if (isMoved) cursor.insertText(tr("   [Moved]"));
+    };
+    const auto render = [&] {
+        left->clear();
+        right->clear();
+        left->parentWidget()->setVisible(!unified->isChecked());
+        locations.clear();
+        visibleHunks.clear();
+        int leftCount = 0, rightCount = 0;
+        QTextCursor oldCursor(left->document()), newCursor(right->document());
+        for (const auto &row : rows) {
+            if (hideWhitespace->isChecked() && row.hunk >= 0 && row.oldLine && row.newLine &&
+                withoutWhitespace(row.oldText) == withoutWhitespace(row.newText)) continue;
+            const bool changed = row.hunk >= 0;
+            if (!changed && hideContext->isChecked()) continue;
+            if (changed && (visibleHunks.isEmpty() || visibleHunks.last() != row.hunk)) {
+                visibleHunks.append(row.hunk);
+                locations.append(rightCount);
+            }
+            qsizetype commonStart = 0, commonEnd = 0;
+            const auto overlap = qMin(row.oldText.size(), row.newText.size());
+            while (commonStart < overlap && row.oldText.at(commonStart) == row.newText.at(commonStart)) ++commonStart;
+            while (commonEnd < overlap - commonStart &&
+                   row.oldText.at(row.oldText.size() - 1 - commonEnd) ==
+                   row.newText.at(row.newText.size() - 1 - commonEnd)) ++commonEnd;
+            if (unified->isChecked() && changed && row.oldLine)
+                draw(newCursor, rightCount, row.oldText, row.oldLine, true, false,
+                     commonStart, row.oldText.size() - commonEnd, moved(row.oldText));
+            if (!unified->isChecked())
+                draw(oldCursor, leftCount, row.oldText, row.oldLine, changed, false,
+                     commonStart, row.oldText.size() - commonEnd, changed && moved(row.oldText));
+            if (!unified->isChecked() || row.newLine)
+                draw(newCursor, rightCount, row.newText, row.newLine, changed, true,
+                     commonStart, row.newText.size() - commonEnd, changed && moved(row.newText));
+        }
+    };
+    render();
     auto *a = left->verticalScrollBar(), *b = right->verticalScrollBar();
     connect(a, &QScrollBar::valueChanged, b, &QScrollBar::setValue);
     connect(b, &QScrollBar::valueChanged, a, &QScrollBar::setValue);
@@ -744,12 +832,20 @@ void Window::compareDocument(const QString &base) {
     int selected = -1;
     auto *restore = buttons->addButton(tr("Restore Selected Change"), QDialogButtonBox::ActionRole);
     restore->setEnabled(false);
+    restore->setVisible(!review);
+    const auto refresh = [&] {
+        selected = -1;
+        restore->setEnabled(false);
+        render();
+    };
+    for (auto *option : {unified, hideContext, hideWhitespace})
+        connect(option, &QCheckBox::toggled, &dialog, refresh);
     connect(restore, &QPushButton::clicked, &dialog, [&] {
-        if (selected < 0 || selected >= hunks.size() || doc->source->isReadOnly() ||
+        if (selected < 0 || selected >= visibleHunks.size() || doc->source->isReadOnly() ||
             doc->source->toPlainText() != currentText) return;
         if (QMessageBox::question(&dialog, tr("Restore change"), tr("Replace this change in the editor using the comparison version?"))
             != QMessageBox::Yes) return;
-        const auto &hunk = hunks.at(selected);
+        const auto &hunk = hunks.at(visibleHunks.at(selected));
         auto merged = after;
         merged.remove(hunk.first, hunk.count);
         for (qsizetype i = 0; i < hunk.saved.size(); ++i) merged.insert(hunk.first + i, hunk.saved.at(i));

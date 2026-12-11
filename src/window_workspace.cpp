@@ -59,12 +59,17 @@ void Window::restoreSession(bool manual) {
         };
         const auto splits = editorSetting("editorSplits").toMap();
         const auto positions = editorSetting("editorPositions").toMap();
+        const auto pinnedTabs = editorSetting("pinnedTabs").toStringList();
         for (const auto &file : editorSetting("files").toStringList())
             if (QFileInfo(file).isFile()) openFile(file, false);
         QHash<QString, Document *> documents;
         for (int i = 0; i < tabs.count(); ++i) {
             auto *doc = static_cast<Document *>(tabs.widget(i));
             documents.insert(doc->path, doc);
+            if (pinnedTabs.contains(doc->path)) {
+                doc->setProperty("myedPinnedTab", true);
+                label(doc);
+            }
             if (positions.contains(doc->path)) {
                 auto caret = doc->source->textCursor();
                 caret.setPosition(qBound(0, positions.value(doc->path).toInt(),
@@ -155,7 +160,7 @@ void Window::closeEvent(QCloseEvent *event) {
         settings.setValue("geometry", saveGeometry());
         settings.setValue("dockStateDevelopment", saveState(1));
 
-        QStringList savedPaths;
+        QStringList savedPaths, pinnedTabs;
         QVariantMap splits;
         QVariantMap positions;
         QStringList projectPaths;
@@ -166,6 +171,7 @@ void Window::closeEvent(QCloseEvent *event) {
             if (doc->path.isEmpty()) continue;
             if (i == tabs.currentIndex()) selected = savedPaths.size();
             savedPaths.append(doc->path);
+            if (doc->property("myedPinnedTab").toBool()) pinnedTabs.append(doc->path);
             positions.insert(doc->path, doc->source->textCursor().position());
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
@@ -180,7 +186,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("folder", standaloneFolder);
             settings.setValue("workspace", workspace);
             settings.setValue(sessionKey, QVariantMap{
-                {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
+                {"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions}, {"pinnedTabs", pinnedTabs},
                 {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()}, {"activeTab", selected}});
             settings.setValue("projects", projectPaths);
             settings.setValue("activeProjectRow", projectsView.currentRow());
