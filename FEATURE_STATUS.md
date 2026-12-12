@@ -41,3 +41,28 @@ Status refers to local implementation. Current changes have not been compiled or
 - Interactive scrollable hover documentation and remote documentation images.
 - Replace terminal renderer with an established VT engine and test PowerShell/WSL sessions.
 - Complete synthetic and interactive regression coverage before release.
+
+## Batch policy
+Implement the 100-item proposal list in numbered batches of 25, in its original order.
+Batch 1 covers items 1–25. Implementation is in progress and has not been compiled.
+Locally added selection tools cover prefixes, suffixes, numbering, reversing, shuffling,
+collapsing repeated blank lines, tab expansion, surrounding text, quote conversion and
+moving a selection to a file. Existing indentation conversion also needs verification.
+Multicursor, rectangular selection, alignment, completion of statements, batch line-ending
+conversion and snippets remain unfinished in batch 1.
+
+### First batch implementation update
+Local additions now include Alt+Click cursors, vertical cursors, next-occurrence selection,
+skip occurrence, splitting a multiline selection, rectangular selection from endpoints,
+simultaneous typed insertion/deletion and grouped undo. Snippet libraries support numbered
+tab stops, filename/date variables, project storage, JSON import/export and preview.
+Statement completion currently inserts a semicolon for the configured semicolon languages.
+These features remain uncompiled and require regression checks, especially cursor merging,
+column selection around tabs, clipboard behavior and snippet placeholder editing.
+
+### Clipboard and rectangular selection follow-up
+Added local multiline clipboard distribution, simultaneous cut/copy, arrow/Home/End movement
+and Shift selection for multiple cursors. Alt+Shift dragging creates a rectangular selection
+using logical character columns; visual tab-expanded columns remain to be validated.
+Added regression cases for grouped multicursor undo/redo and numbered snippet navigation.
+These cases have not been executed; no new Windows build has been produced.

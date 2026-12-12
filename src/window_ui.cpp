@@ -451,6 +451,8 @@ Window::Window() : outline(this) {
         development->addAction(tr("Find References"), QKeySequence("Shift+F12"), this, [this] { findReferences(); });
         outline.references = [this](const QJsonArray &locations) { showReferences(locations); };
         addEditorMenus(file, edit, view, development, tools);
+        addEditingTools(file, edit, view);
+        addTextOperations(edit);
         auto *help = menuBar()->addMenu(tr("&Help"));
         help->addAction(tr("Project website"), this, [] {
             QDesktopServices::openUrl(QUrl("https://www.salamanetwork.com"));
@@ -747,15 +749,15 @@ void Window::importSyntax() {
     }
 
 void Window::transformSelection(const std::function<QString(QString)> &transform) {
-        if (!current() || current()->source->isReadOnly()) return;
-        auto cursor = current()->source->textCursor();
+        if (!current() || current()->focusedEditor()->isReadOnly()) return;
+        auto cursor = current()->focusedEditor()->textCursor();
         if (!cursor.hasSelection()) return;
         auto selected = cursor.selectedText();
         selected.replace(QChar::ParagraphSeparator, '\n');
         const int start = cursor.selectionStart();
         cursor.insertText(transform(selected));
         cursor.setPosition(start, QTextCursor::KeepAnchor);
-        current()->source->setTextCursor(cursor);
+        current()->focusedEditor()->setTextCursor(cursor);
     }
 
 void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu) {

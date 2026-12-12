@@ -125,6 +125,9 @@ private:
     void webSearch();
     void showProjectSearch();
     void configureShortcuts(bool interactive);
+    void snippetLibrary(bool project);
+    void addTextOperations(QMenu *edit);
+    void addEditingTools(QMenu *file, QMenu *edit, QMenu *view);
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
     OutlineClient outline;
     QString outlineKind;

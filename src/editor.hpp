@@ -22,7 +22,11 @@
 #include <QDesktopServices>
 #include <QStyle>
 #include <QSet>
+#include <QClipboard>
+#include <QMimeData>
 #include <functional>
+#include <algorithm>
+#include <climits>
 
 inline QString lspText(const QJsonValue &value) {
     if (value.isString()) return value.toString();
@@ -118,8 +122,107 @@ public:
     bool hasRedo() const { return history.canRedo(); }
     void replay(bool forward, QPlainTextEdit *target = nullptr) {
         if (isReadOnly()) return;
+        extraCarets.clear();
         const auto cursor = history.apply(forward);
         if (!cursor.isNull()) (target ? target : this)->setTextCursor(cursor);
+    }
+
+    void completeStatement() {
+        if (isReadOnly()) return;
+        auto cursor = textCursor();
+        cursor.movePosition(QTextCursor::EndOfBlock);
+        const auto text = cursor.block().text().trimmed();
+        const bool semicolon = QStringList{"C/C++", "Java", "JavaScript", "TypeScript", "Rust", "PHP", "Perl"}
+            .contains(editorLanguage);
+        if (!semicolon || text.isEmpty() || text.endsWith(';') || text.endsWith('{') ||
+            text.endsWith('}') || text.startsWith("//") || text.startsWith('#')) return;
+        cursor.insertText(";");
+        setTextCursor(cursor);
+    }
+    void addCaretVertically(bool above) {
+        auto caret = extraCarets.isEmpty() ? textCursor() : extraCarets.last();
+        if (!caret.movePosition(above ? QTextCursor::Up : QTextCursor::Down)) return;
+        extraCarets.append(caret);
+        normalizeCarets();
+        markLine();
+    }
+    void selectNextOccurrence(bool skip = false) {
+        auto caret = textCursor();
+        if (!caret.hasSelection()) {
+            caret.select(QTextCursor::WordUnderCursor);
+            if (!caret.hasSelection()) return;
+            setTextCursor(caret);
+            return;
+        }
+        const auto word = caret.selectedText();
+        const int start = extraCarets.isEmpty() ? caret.selectionEnd() : extraCarets.last().selectionEnd();
+        auto found = document()->find(word, start);
+        if (found.isNull()) found = document()->find(word, 0);
+        if (found.isNull() || found.selectionStart() == caret.selectionStart()) return;
+        if (skip && !extraCarets.isEmpty()) extraCarets.removeLast();
+        extraCarets.append(found);
+        normalizeCarets();
+        markLine();
+    }
+    void splitSelectionCarets(bool rectangle) {
+        extraCarets.clear();
+        auto selection = textCursor();
+        const int firstPosition = selection.selectionStart(), lastPosition = selection.selectionEnd();
+        auto first = document()->findBlock(firstPosition);
+        auto last = document()->findBlock(lastPosition);
+        if (!first.isValid() || !last.isValid()) return;
+        const int from = firstPosition - first.position(), to = lastPosition - last.position();
+        QList<QTextCursor> cursors;
+        for (auto block = first; block.isValid(); block = block.next()) {
+            QTextCursor caret(document());
+            if (rectangle) {
+                caret.setPosition(block.position() + qMin(qMin(from, to), block.length() - 1));
+                caret.setPosition(block.position() + qMin(qMax(from, to), block.length() - 1), QTextCursor::KeepAnchor);
+            } else {
+                caret.setPosition(qMax(firstPosition, block.position()));
+                caret.setPosition(qMin(lastPosition, block.position() + block.length() - 1), QTextCursor::KeepAnchor);
+            }
+            cursors.append(caret);
+            if (block == last) break;
+        }
+        if (cursors.isEmpty()) return;
+        setTextCursor(cursors.takeFirst());
+        extraCarets = cursors;
+        markLine();
+    }
+
+    void insertSnippet(const QString &source) {
+        if (isReadOnly()) return;
+        snippetStops.clear();
+        QString expanded;
+        const QRegularExpression pattern(R"(\$\{([0-9]+)(?::([^}]*))?\})");
+        auto matches = pattern.globalMatch(source);
+        qsizetype consumed = 0;
+        struct Stop { int order, start, length; };
+        QList<Stop> stops;
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            expanded += source.mid(consumed, match.capturedStart() - consumed);
+            const auto value = match.captured(2);
+            stops.append({match.captured(1).toInt(), int(expanded.size()), int(value.size())});
+            expanded += value;
+            consumed = match.capturedEnd();
+        }
+        expanded += source.mid(consumed);
+        auto cursor = textCursor();
+        const int start = cursor.selectionStart();
+        cursor.insertText(expanded);
+        std::stable_sort(stops.begin(), stops.end(), [](const Stop &a, const Stop &b) {
+            return (a.order == 0 ? INT_MAX : a.order) < (b.order == 0 ? INT_MAX : b.order);
+        });
+        for (const auto &stop : stops) {
+            QTextCursor target(document());
+            target.setPosition(start + stop.start);
+            target.setPosition(start + stop.start + stop.length, QTextCursor::KeepAnchor);
+            snippetStops.append(target);
+        }
+        snippetStop = 0;
+        setTextCursor(snippetStops.isEmpty() ? cursor : snippetStops.first());
     }
 
     void setLanguage(const QString &kind) {
@@ -290,11 +393,37 @@ protected:
         return QPlainTextEdit::eventFilter(object, event);
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        if (rectangleDragging && (event->buttons() & Qt::LeftButton)) {
+            auto end = cursorForPosition(event->position().toPoint());
+            end.setPosition(rectangleAnchor, QTextCursor::KeepAnchor);
+            setTextCursor(end);
+            splitSelectionCarets(true);
+            event->accept();
+            return;
+        }
         updateHover(event->position().toPoint(), event->modifiers());
         QPlainTextEdit::mouseMoveEvent(event);
     }
     void mousePressEvent(QMouseEvent *event) override {
+        rectangleDragging = false;
         updateHover(event->position().toPoint(), event->modifiers());
+        if (event->button() == Qt::LeftButton &&
+            event->modifiers() == (Qt::AltModifier | Qt::ShiftModifier)) {
+            rectangleAnchor = cursorForPosition(event->position().toPoint()).position();
+            rectangleDragging = true;
+            extraCarets.clear();
+            setTextCursor(cursorForPosition(event->position().toPoint()));
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::LeftButton && event->modifiers() == Qt::AltModifier) {
+            extraCarets.append(cursorForPosition(event->position().toPoint()));
+            normalizeCarets();
+            markLine();
+            event->accept();
+            return;
+        }
+        extraCarets.clear();
         if (inspectSymbol && hoverToken >= 0 && event->button() == Qt::LeftButton &&
             event->modifiers().testFlag(Qt::ControlModifier)) {
             hoverTimer.stop();
@@ -305,6 +434,36 @@ protected:
         }
         QPlainTextEdit::mousePressEvent(event);
     }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (rectangleDragging) {
+            rectangleDragging = false;
+            event->accept();
+            return;
+        }
+        QPlainTextEdit::mouseReleaseEvent(event);
+    }
+    void insertFromMimeData(const QMimeData *source) override {
+        if (extraCarets.isEmpty()) { QPlainTextEdit::insertFromMimeData(source); return; }
+        if (isReadOnly() || !source->hasText()) return;
+        normalizeCarets();
+        auto carets = extraCarets;
+        carets.prepend(textCursor());
+        std::sort(carets.begin(), carets.end(), [](const QTextCursor &a, const QTextCursor &b) {
+            return a.selectionStart() < b.selectionStart();
+        });
+        QString text = source->text();
+        text.replace("\r\n", "\n");
+        text.replace('\r', '\n');
+        const auto lines = text.split('\n');
+        history.beginGroup();
+        for (qsizetype i = carets.size(); i-- > 0;)
+            carets[i].insertText(lines.size() == carets.size() ? lines.at(i) : text);
+        history.endGroup();
+        setTextCursor(carets.takeFirst());
+        extraCarets = carets;
+        markLine();
+    }
+
     void leaveEvent(QEvent *event) override {
         hoverToken = -1;
         hoverTimer.stop();
@@ -319,6 +478,97 @@ protected:
     }
 
     void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Escape) { extraCarets.clear(); markLine(); }
+        if (!extraCarets.isEmpty()) {
+            if (event->matches(QKeySequence::Paste)) {
+                insertFromMimeData(QApplication::clipboard()->mimeData());
+                return;
+            }
+            const bool copying = event->matches(QKeySequence::Copy);
+            const bool cutting = event->matches(QKeySequence::Cut);
+            if (copying || cutting) {
+                if (cutting && isReadOnly()) return;
+                normalizeCarets();
+                auto carets = extraCarets;
+                carets.prepend(textCursor());
+                QStringList selected;
+                for (const auto &caret : carets) {
+                    auto text = caret.selectedText();
+                    text.replace(QChar::ParagraphSeparator, '\n');
+                    selected.append(text);
+                }
+                if (std::none_of(carets.cbegin(), carets.cend(), [](const QTextCursor &c) { return c.hasSelection(); })) return;
+                QApplication::clipboard()->setText(selected.join('\n'));
+                if (cutting) {
+                    history.beginGroup();
+                    for (qsizetype i = carets.size(); i-- > 0;) carets[i].removeSelectedText();
+                    history.endGroup();
+                    setTextCursor(carets.takeFirst());
+                    extraCarets = carets;
+                    markLine();
+                }
+                return;
+            }
+            QTextCursor::MoveOperation operation = QTextCursor::NoMove;
+            switch (event->key()) {
+            case Qt::Key_Left: operation = QTextCursor::PreviousCharacter; break;
+            case Qt::Key_Right: operation = QTextCursor::NextCharacter; break;
+            case Qt::Key_Up: operation = QTextCursor::Up; break;
+            case Qt::Key_Down: operation = QTextCursor::Down; break;
+            case Qt::Key_Home: operation = QTextCursor::StartOfBlock; break;
+            case Qt::Key_End: operation = QTextCursor::EndOfBlock; break;
+            default: break;
+            }
+            if (operation != QTextCursor::NoMove && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+                const auto mode = event->modifiers().testFlag(Qt::ShiftModifier) ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor;
+                auto primary = textCursor();
+                primary.movePosition(operation, mode);
+                for (auto &caret : extraCarets) caret.movePosition(operation, mode);
+                setTextCursor(primary);
+                normalizeCarets();
+                markLine();
+                return;
+            }
+        }
+
+        if (!extraCarets.isEmpty() && !isReadOnly() &&
+            !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            const bool deletion = event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete;
+            QString insertion = event->text();
+            if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) insertion = "\n";
+            if (deletion || (!insertion.isEmpty() && insertion.front().isPrint()) || insertion == "\n") {
+                normalizeCarets();
+                auto carets = extraCarets;
+                carets.prepend(textCursor());
+                std::sort(carets.begin(), carets.end(), [](const QTextCursor &a, const QTextCursor &b) {
+                    return a.selectionStart() > b.selectionStart();
+                });
+                history.beginGroup();
+                for (auto &caret : carets) {
+                    if (deletion) {
+                        if (caret.hasSelection()) caret.removeSelectedText();
+                        else if (event->key() == Qt::Key_Backspace) caret.deletePreviousChar();
+                        else caret.deleteChar();
+                    } else caret.insertText(insertion);
+                }
+                history.endGroup();
+                setTextCursor(carets.takeLast());
+                extraCarets = carets;
+                markLine();
+                return;
+            }
+        }
+        if (!snippetStops.isEmpty() && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+            (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)) {
+            const bool backwards = event->key() == Qt::Key_Backtab || event->modifiers().testFlag(Qt::ShiftModifier);
+            snippetStop += backwards ? -1 : 1;
+            if (snippetStop >= 0 && snippetStop < snippetStops.size()) {
+                setTextCursor(snippetStops.at(snippetStop));
+                return;
+            }
+            snippetStops.clear();
+        }
+        if (event->key() == Qt::Key_Escape) snippetStops.clear();
         if (event->matches(QKeySequence::Undo)) { undo(); return; }
         if (event->matches(QKeySequence::Redo)) { redo(); return; }
         if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down) {
@@ -396,6 +646,36 @@ protected:
     }
 
 private:
+    bool rectangleDragging = false;
+    int rectangleAnchor = 0;
+    QList<QTextCursor> extraCarets;
+    void normalizeCarets() {
+        auto carets = extraCarets;
+        carets.append(textCursor());
+        std::sort(carets.begin(), carets.end(), [](const QTextCursor &a, const QTextCursor &b) {
+            return a.selectionStart() < b.selectionStart();
+        });
+        QList<QTextCursor> unique;
+        for (const auto &caret : carets) {
+            if (!unique.isEmpty() && caret.selectionStart() <= unique.last().selectionEnd()) {
+                if (caret.selectionStart() == unique.last().selectionEnd() && caret.hasSelection() && unique.last().hasSelection()) {
+                    unique.append(caret);
+                    continue;
+                }
+                auto merged = unique.takeLast();
+                const int start = qMin(merged.selectionStart(), caret.selectionStart());
+                const int end = qMax(merged.selectionEnd(), caret.selectionEnd());
+                merged.setPosition(start);
+                merged.setPosition(end, QTextCursor::KeepAnchor);
+                unique.append(merged);
+            } else unique.append(caret);
+        }
+        if (unique.isEmpty()) return;
+        setTextCursor(unique.takeFirst());
+        extraCarets = unique;
+    }
+    QList<QTextCursor> snippetStops;
+    int snippetStop = 0;
     EditHistory history;
     QTimer completionTimer;
     int indentWidth = 4;
@@ -691,7 +971,16 @@ private:
         line.format.setProperty(QTextFormat::FullWidthSelection, true);
         line.cursor = textCursor();
         line.cursor.clearSelection();
-        setExtraSelections({line});
+        QList<QTextEdit::ExtraSelection> selections{line};
+        for (const auto &caret : extraCarets) {
+            QTextEdit::ExtraSelection extra;
+            extra.cursor = caret;
+            if (!extra.cursor.hasSelection()) extra.cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+            extra.format.setBackground(palette().highlight());
+            extra.format.setForeground(palette().highlightedText());
+            selections.append(extra);
+        }
+        setExtraSelections(selections);
         gutter.update();
     }
 };

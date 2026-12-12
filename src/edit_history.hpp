@@ -21,7 +21,7 @@ public:
                 const auto erased = snapshot.mid(position, removed);
                 if (erased == inserted) return;
                 snapshot.replace(position, removed, inserted);
-                if (replaying) return;
+                if (replaying || grouping) return;
                 redoSteps.clear();
                 undoSteps.append(Change{position, erased, inserted});
                 trim();
@@ -29,6 +29,27 @@ public:
     }
 
     ~EditHistory() { QObject::disconnect(connection); }
+
+    void beginGroup() {
+        if (grouping) return;
+        groupBefore = snapshot;
+        grouping = true;
+    }
+    void endGroup() {
+        if (!grouping) return;
+        grouping = false;
+        if (groupBefore == snapshot) return;
+        qsizetype first = 0;
+        while (first < groupBefore.size() && first < snapshot.size() && groupBefore.at(first) == snapshot.at(first)) ++first;
+        qsizetype tail = 0;
+        while (tail < groupBefore.size() - first && tail < snapshot.size() - first &&
+            groupBefore.at(groupBefore.size() - tail - 1) == snapshot.at(snapshot.size() - tail - 1)) ++tail;
+        redoSteps.clear();
+        undoSteps.append(Change{int(first), groupBefore.mid(first, groupBefore.size() - first - tail),
+            snapshot.mid(first, snapshot.size() - first - tail)});
+        groupBefore.clear();
+        trim();
+    }
 
     void setLimit(int value) { limit = qBound(1, value, 10000); trim(); }
     bool canUndo() const { return !undoSteps.isEmpty(); }
@@ -56,7 +77,8 @@ private:
     QList<Change> undoSteps, redoSteps;
     QMetaObject::Connection connection;
     int limit = 20;
-    bool replaying = false;
+    bool replaying = false, grouping = false;
+    QString groupBefore;
 
     void trim() {
         if (undoSteps.size() > limit) undoSteps.remove(0, undoSteps.size() - limit);

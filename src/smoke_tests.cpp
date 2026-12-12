@@ -146,6 +146,23 @@ int runSmokeTests(QApplication &app, Window &window) {
     if (!unchanged.isDirty()) return 40;
     unchanged.source->redo();
     if (unchanged.isDirty()) return 41;
+    Document multi("multi.txt", "one\ntwo");
+    multi.source->moveCursor(QTextCursor::Start);
+    multi.source->addCaretVertically(false);
+    QKeyEvent typed(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, "x");
+    QApplication::sendEvent(multi.source, &typed);
+    if (multi.source->toPlainText() != "xone\nxtwo") return 60;
+    multi.source->undo();
+    if (multi.source->toPlainText() != "one\ntwo") return 61;
+    multi.source->redo();
+    if (multi.source->toPlainText() != "xone\nxtwo") return 62;
+    Document snippet("snippet.cpp", "");
+    snippet.source->insertSnippet("int ${1:value} = ${2:0};${0}");
+    if (snippet.source->toPlainText() != "int value = 0;" ||
+        snippet.source->textCursor().selectedText() != "value") return 63;
+    QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QApplication::sendEvent(snippet.source, &tabKey);
+    if (snippet.source->textCursor().selectedText() != "0") return 64;
     Document history("history.txt", "");
     for (int i = 0; i < 25; ++i) history.source->insertPlainText("x");
     for (int i = 0; i < 25; ++i) history.source->undo();
