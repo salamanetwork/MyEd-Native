@@ -1,0 +1,7 @@
+execute_process(COMMAND "${PROGRAM}" --smoke RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT "${output}${error}" STREQUAL "")
+  message("${output}${error}")
+endif()
+if(NOT "${result}" STREQUAL "0")
+  message(FATAL_ERROR "native_smoke failed with exit code ${result}")
+endif()

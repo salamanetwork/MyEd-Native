@@ -56,7 +56,7 @@ public:
         connect(&process, &QProcess::started, this, [this] { write({{"type", "initialize"}, {"apiVersion", 1}, {"capabilities", QJsonArray{"commands", "panels", "selection-edit"}}}); startup.start(5000); });
         connect(&process, &QProcess::readyReadStandardOutput, this, [this] { const auto bytes = process.readAllStandardOutput(); if (!stopping) { buffer += bytes; read(); } });
         connect(&process, &QProcess::readyReadStandardError, this, [this] { log(QString::fromUtf8(process.readAllStandardError()).left(65536)); });
-        connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) { log(process.errorString()); if (status) status(process.errorString()); });
+        connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) { log(process.errorString()); if (!stopping && status) status(process.errorString()); });
         connect(&process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus state) {
             ready = false; startup.stop(); log(QString("Exit %1, status %2").arg(code).arg(int(state))); if (availability) availability(false);
             const auto ids = pending.keys(); pending.clear(); for (auto id : ids) if (finished) finished(id);
