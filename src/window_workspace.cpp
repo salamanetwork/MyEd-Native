@@ -488,3 +488,11 @@ void Window::recoverDocuments() {
         if (!original.isEmpty()) tabs.setTabText(tabs.currentIndex(), tr("Recovered %1*").arg(original));
     }
 }
+bool Window::writeDefinition(const QString &path, const QJsonObject &definition) {
+        QSaveFile out(path);
+        const auto data = QJsonDocument(definition).toJson();
+        if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit())
+            return true;
+        problem(out.errorString());
+        return false;
+    }
