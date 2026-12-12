@@ -17,6 +17,40 @@ struct SyntaxDefinition {
     QStringList extensions, keywords;
 };
 
+inline const QList<SyntaxDefinition> &additionalBuiltInSyntax() {
+    static const QList<SyntaxDefinition> definitions{
+        {"ruby", "Ruby", "#", "=begin", "=end", {"rb", "rake", "gemspec"},
+            QStringLiteral("BEGIN END alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield").split(' ')},
+        {"rust", "Rust", "//", "/*", "*/", {"rs"},
+            QStringLiteral("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while").split(' ')},
+        {"go", "Go", "//", "/*", "*/", {"go"},
+            QStringLiteral("break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota").split(' ')},
+        {"typescript", "TypeScript", "//", "/*", "*/", {"ts", "tsx"},
+            QStringLiteral("abstract any as async await boolean break case catch class const constructor continue declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null number object of private protected public readonly require return set static string super switch symbol this throw true try type typeof undefined unique unknown var void while yield").split(' ')},
+        {"java", "Java", "//", "/*", "*/", {"java"},
+            QStringLiteral("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new null package private protected public return short static strictfp super switch synchronized this throw throws transient true false try void volatile while").split(' ')},
+        {"sql", "SQL", "--", "/*", "*/", {"sql"},
+            QStringLiteral("SELECT FROM WHERE JOIN LEFT RIGHT INNER OUTER ON INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE DROP ALTER INDEX PRIMARY KEY FOREIGN REFERENCES NULL NOT AND OR AS GROUP BY ORDER HAVING LIMIT DISTINCT UNION ALL BEGIN END COMMIT ROLLBACK select from where join on insert into values update set delete create table null not and or as group by order limit").split(' ')},
+        {"bash", "Bash", "#", "", "", {"sh", "bash"},
+            QStringLiteral("if then else elif fi case esac for while do done in function select until time export local readonly return break continue source").split(' ')},
+        {"powershell", "PowerShell", "#", "<#", "#>", {"ps1", "psm1", "psd1"},
+            QStringLiteral("function param begin process end if elseif else foreach for while do until switch try catch finally throw return break continue filter class enum using").split(' ')},
+        {"yaml", "YAML", "#", "", "", {"yaml", "yml"},
+            QStringLiteral("true false null yes no on off").split(' ')},
+        {"toml", "TOML", "#", "", "", {"toml"},
+            QStringLiteral("true false").split(' ')},
+        {"css", "CSS", "", "/*", "*/", {"css"},
+            QStringLiteral("important inherit initial unset auto none block flex grid relative absolute fixed sticky").split(' ')},
+        {"html", "HTML", "", "<!--", "-->", {"html", "htm"},
+            QStringLiteral("doctype html head body title meta link script style div span input button form section article").split(' ')},
+        {"cmake", "CMake", "#", "#[[", "]]", {"cmake"},
+            QStringLiteral("cmake_minimum_required project set unset option if elseif else endif foreach endforeach function endfunction macro endmacro find_package add_library add_executable target_link_libraries target_include_directories install include message return").split(' ')},
+        {"javascript", "JavaScript", "//", "/*", "*/", {"js", "mjs", "cjs", "jsx"},
+            QStringLiteral("as async await break case catch class const continue debugger default delete do else export extends false finally for from function get if import in instanceof let new null of return set static super switch this throw true try typeof undefined var void while with yield").split(' ')}
+    };
+    return definitions;
+}
+
 inline QMap<QString, SyntaxDefinition> &syntaxDefinitions() {
     static QMap<QString, SyntaxDefinition> definitions;
     return definitions;
@@ -35,6 +69,8 @@ inline bool parseSyntaxDefinition(const QJsonObject &object, SyntaxDefinition &d
         definition.name.isEmpty() || definition.name.size() > 80 ||
         QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl"}.contains(definition.name, Qt::CaseInsensitive) ||
         definition.blockStart.isEmpty() != definition.blockEnd.isEmpty()) return false;
+    for (const auto &builtIn : additionalBuiltInSyntax())
+        if (builtIn.name.compare(definition.name, Qt::CaseInsensitive) == 0) return false;
     for (const auto &entry : object.value("extensions").toArray()) {
         const auto extension = entry.toString().toLower();
         if (!extensionPattern.match(extension).hasMatch()) return false;
@@ -76,6 +112,8 @@ public:
         if (kind == "Python") return QStringLiteral("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield").split(' ');
         if (kind == "Perl") return QStringLiteral("my our local sub use require if elsif else unless while foreach for last next return package print say die warn").split(' ');
         if (syntaxDefinitions().contains(kind)) return syntaxDefinitions().value(kind).keywords;
+        for (const auto &definition : additionalBuiltInSyntax())
+            if (definition.name == kind) return definition.keywords;
         if (kind == "JSON") return {"true", "false", "null"};
         return {};
     }
@@ -113,14 +151,36 @@ protected:
             if (reserved.contains(word.captured())) setFormat(word.capturedStart(), word.capturedLength(), key);
         }
         apply(numbers, key);
-        const auto plugin = syntaxDefinitions().value(kind);
+        auto plugin = syntaxDefinitions().value(kind);
+        for (const auto &definition : additionalBuiltInSyntax())
+            if (definition.name == kind) { plugin = definition; break; }
         const auto blockStart = kind == "C/C++" ? QString("/*") : plugin.blockStart;
         const auto blockEnd = kind == "C/C++" ? QString("*/") : plugin.blockEnd;
         const auto lineComment = kind == "C/C++" ? QString("//")
             : kind == "Python" || kind == "Perl" ? QString("#") : plugin.lineComment;
+        // Ruby's block-comment directives only count at the beginning of a line.
+        if (kind == "Ruby") {
+            const auto directive = [&](const QString &token) {
+                return line.startsWith(token) && (line.size() == token.size() || line.at(token.size()).isSpace());
+            };
+            if (previousBlockState() == 1 || directive(blockStart)) {
+                setFormat(0, line.size(), comment);
+                setCurrentBlockState(directive(blockEnd) ? 0 : 1);
+                return;
+            }
+        }
+        static const QRegularExpression rustCharacter(R"rx('(?:[^'\\]|\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.))')rx");
         for (qsizetype pos = 0; pos < line.size();) {
+            if (kind == "Rust" && line.at(pos) == '\'') {
+                const auto character = rustCharacter.match(line, pos, QRegularExpression::NormalMatch,
+                    QRegularExpression::AnchorAtOffsetMatchOption);
+                if (!character.hasMatch()) { ++pos; continue; }
+                setFormat(pos, character.capturedLength(), value);
+                pos = character.capturedEnd();
+                continue;
+            }
             const bool continued = pos == 0 && previousBlockState() == 1;
-            if (!blockStart.isEmpty() && (continued || line.mid(pos, blockStart.size()) == blockStart)) {
+            if (kind != "Ruby" && !blockStart.isEmpty() && (continued || line.mid(pos, blockStart.size()) == blockStart)) {
                 const auto end = line.indexOf(blockEnd, continued ? pos : pos + blockStart.size());
                 if (end < 0) {
                     setFormat(pos, line.size() - pos, comment);
@@ -132,7 +192,8 @@ protected:
             } else if (!lineComment.isEmpty() && line.mid(pos, lineComment.size()) == lineComment) {
                 setFormat(pos, line.size() - pos, comment);
                 break;
-            } else if (line[pos] == '"' || line[pos] == '\'') {
+            } else if (line[pos] == '"' || line[pos] == '\'' ||
+                       (line[pos] == '`' && (kind == "Go" || kind == "JavaScript"))) {
                 const auto quote = line[pos];
                 const auto start = pos++;
                 while (pos < line.size()) {

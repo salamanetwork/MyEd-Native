@@ -1,6 +1,7 @@
 #include "window.hpp"
 #include <QDockWidget>
 #include <QMenu>
+#include <QTextLayout>
 #include <QToolButton>
 #include <cstdio>
 
@@ -73,6 +74,19 @@ int runSmokeTests(QApplication &app, Window &window) {
     if (php.language != "PHP" || myEdFileIcon("a.c").isNull() || myEdFileIcon("a.hpp").isNull() ||
         myEdFileIcon("app.edw").isNull()) return 58;
     window.hide();
+    for (const auto &definition : additionalBuiltInSyntax()) {
+        const auto file = QStringLiteral("sample.") + definition.extensions.first();
+        const auto keyword = definition.keywords.first();
+        QTextDocument text;
+        text.setPlainText(keyword + " test " + (definition.lineComment.isEmpty() ? definition.blockStart + " " + keyword + definition.blockEnd : definition.lineComment + " " + keyword));
+        Syntax highlighter(&text);
+        highlighter.setLanguage(definition.name);
+        const auto formats = text.firstBlock().layout()->formats();
+        if (Document::detect(file) != definition.name || formats.size() != 2 ||
+            formats.first().start != 0 || formats.first().length != keyword.size() ||
+            formats.last().start != keyword.size() + 6 ||
+            formats.first().format.foreground() == formats.last().format.foreground()) return 59;
+    }
     SyntaxDefinition definition;
     const QJsonObject syntax{{"schemaVersion", 1}, {"id", "myed-test"}, {"name", "MyEd Test"},
         {"extensions", QJsonArray{"myed-test"}}, {"keywords", QJsonArray{"sample"}}};

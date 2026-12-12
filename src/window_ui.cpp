@@ -362,7 +362,7 @@ Window::Window() : outline(this) {
         development->addAction(tr("Configure language server command…"), this, [this] { configureServer(); });
         development->addAction(tr("Go to Definition"), QKeySequence("F12"), this, [this] { requestDefinition(); });
         development->addAction(tr("Go to Declaration"), QKeySequence("Ctrl+F12"), this, [this] { requestDefinition(true); });
-        development->addAction(tr("Show Problems"), this, [problemsDock] { problemsDock->show(); });
+        development->addAction(tr("Show Problems"), this, [problemsDock] { problemsDock->setVisible(!problemsDock->isVisible()); });
         development->addAction(tr("Stop language server"), this, [this] {
             outline.stop();
             symbols.clear();
@@ -494,14 +494,14 @@ Window::Window() : outline(this) {
         panels->addSeparator();
         addTool(ToolGlyph::Settings, tr("Preferences"), [this] { preferences(); });
         addTool(ToolGlyph::Tree, tr("Code Explorer"), [this, symbolsDock] {
-            symbolsDock->show();
-            symbolsDock->raise();
+            symbolsDock->setVisible(!symbolsDock->isVisible());
+            if (symbolsDock->isVisible()) symbolsDock->raise();
             if (!outline.running()) statusBar()->showMessage(
                 tr("Open a saved source file and select Development > Start language server."), 7000);
         });
         addTool(ToolGlyph::Warning, tr("Problems"), [problemsDock] {
-            problemsDock->show();
-            problemsDock->raise();
+            problemsDock->setVisible(!problemsDock->isVisible());
+            if (problemsDock->isVisible()) problemsDock->raise();
         });
         addTool(ToolGlyph::Terminal, tr("Terminal"), [this] { showTerminal(); });
         auto *searchSpacer = new QWidget(panels);
@@ -871,6 +871,11 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             QSettings().setValue("lsp/autoStart", enabled);
             if (enabled) scheduleLanguageServer();
         });
+        lsp->addAction(tr("Open Language Server Log"), this, [this] {
+            const auto path = OutlineClient::logPath();
+            if (QFileInfo(path).isFile()) openFile(path);
+            else statusBar()->showMessage(tr("No language server log has been created yet."), 4000);
+        });
         lsp->addAction(tr("Restart language server"), this, [this] { startLanguageServer(); });
         lsp->addAction(tr("Signature Help"), QKeySequence("Ctrl+Shift+Space"), this, [this] { requestSignature(true); });
         view->addAction(tr("Full Screen"), QKeySequence("F11"), this, [this] {
@@ -892,8 +897,9 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             syntax->addAction(tr("Detect from File Name"), this, [this] {
                 if (current()) selectSyntax(Document::detect(current()->path));
             });
-            const auto languages = QStringList{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl", "PHP"}
-                + syntaxDefinitions().keys();
+            QStringList languages{"Text", "Markdown", "JSON", "XML", "C/C++", "Python", "Perl", "PHP"};
+            for (const auto &definition : additionalBuiltInSyntax()) languages.append(definition.name);
+            languages.append(syntaxDefinitions().keys());
             for (const auto &language : languages) {
                 auto *action = syntax->addAction(language, this, [this, language] { selectSyntax(language); });
                 action->setCheckable(true);
@@ -1179,9 +1185,13 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
             timer->stop();
             state->previous.clear();
         }
-        showPanel(false);
+        if (panel->isVisible()) {
+            panel->hide();
+        } else {
+            showPanel(false);
+            content->setFocus();
+        }
         tab->setChecked(panel->isVisible());
-        content->setFocus();
     });
     const auto updatePin = [panel, pin, state] {
         pin->setText(state->automatic ? QStringLiteral("⊙") : QStringLiteral("−"));

@@ -18,13 +18,20 @@
 #include <QTextBlock>
 #include <QScrollBar>
 #include <QPainter>
+#include <QTextBrowser>
+#include <QDesktopServices>
 #include <QStyle>
 #include <QSet>
 #include <functional>
 
 inline QString lspText(const QJsonValue &value) {
     if (value.isString()) return value.toString();
-    if (value.isObject()) return value.toObject().value("value").toString();
+    if (value.isObject()) {
+        const auto object = value.toObject();
+        const auto text = object.value("value").toString();
+        const auto language = object.value("language").toString();
+        return language.isEmpty() ? text : "~~~" + language + "\n" + text + "\n~~~";
+    }
     QStringList parts;
     for (const auto &part : value.toArray()) {
         const auto text = lspText(part);
@@ -61,14 +68,14 @@ public:
         completion.setMaxVisibleItems(12);
         completion.popup()->setFont(font);
         completion.popup()->installEventFilter(this);
+        completionDocs.setReadOnly(true);
+        completionDocs.setOpenLinks(false);
+        connect(&completionDocs, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
+            if (url.scheme() == "https" || url.scheme() == "http") QDesktopServices::openUrl(url);
+        });
         completionDocs.setAutoFillBackground(true);
-        completionDocs.setTextFormat(Qt::PlainText);
-        completionDocs.setWordWrap(true);
-        completionDocs.setAlignment(Qt::AlignTop | Qt::AlignLeading);
-        completionDocs.setMargin(12);
         completionDocs.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
         completionDocs.setAttribute(Qt::WA_ShowWithoutActivating);
-        completionDocs.setAttribute(Qt::WA_TransparentForMouseEvents);
         connect(completion.popup()->selectionModel(), &QItemSelectionModel::currentChanged,
                 this, [this](const QModelIndex &item) { showCompletionDocs(item); });
         signatureTip.setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
@@ -249,8 +256,9 @@ public:
     void displayHover(int position, const QString &text) {
         if (hoverToken != position || text.isEmpty() || !viewport()->underMouse() ||
             completion.popup()->isVisible()) return;
-        QToolTip::showText(viewport()->mapToGlobal(hoverPoint), text.left(2500).toHtmlEscaped()
-            .replace('\n', "<br>"), viewport());
+        QTextDocument rendered;
+        rendered.setMarkdown(text.left(32000));
+        QToolTip::showText(viewport()->mapToGlobal(hoverPoint), rendered.toHtml(), viewport());
     }
 
     std::function<void(Editor *)> semanticCompletion;
@@ -596,7 +604,7 @@ private:
     Gutter gutter{this};
     Minimap minimap{this};
     QStandardItemModel suggestions;
-    QLabel completionDocs{this};
+    QTextBrowser completionDocs{this};
     QLabel signatureTip{this};
     QTimer hoverTimer;
     QPoint hoverPoint;
@@ -628,13 +636,14 @@ private:
             return;
         }
         const auto text = index.data(Qt::UserRole + 2).toString();
-        completionDocs.setText(text.isEmpty() ? tr("No documentation for this suggestion.") : text.left(1800));
+        completionDocs.setMarkdown(text.isEmpty() ? tr("No documentation for this suggestion.") : text.left(32000));
         const auto geometry = completion.popup()->frameGeometry();
         const auto *display = QGuiApplication::screenAt(geometry.center());
         if (!display) return;
         const auto bounds = display->availableGeometry();
         const int width = qMin(350, qMax(160, bounds.width() - geometry.width() - 16));
-        completionDocs.resize(width, qBound(64, completionDocs.heightForWidth(width), 260));
+        completionDocs.document()->setTextWidth(width - 24);
+        completionDocs.resize(width, qBound(90, int(completionDocs.document()->size().height()) + 24, 360));
         int x = geometry.right() + 6;
         if (x + width > bounds.right()) x = geometry.left() - width - 6;
         completionDocs.move(qMax(bounds.left(), x),

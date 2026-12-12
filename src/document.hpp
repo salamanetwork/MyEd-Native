@@ -37,9 +37,12 @@ public:
         });
     }
     static QString detect(const QString &path) {
+        if (QFileInfo(path).fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0) return "CMake";
         const auto ext = QFileInfo(path).suffix().toLower();
         if (!ext.isEmpty()) {
             for (const auto &definition : syntaxDefinitions())
+                if (definition.extensions.contains(ext)) return definition.name;
+            for (const auto &definition : additionalBuiltInSyntax())
                 if (definition.extensions.contains(ext)) return definition.name;
         }
         if (QStringList{"md", "markdown", "mdown"}.contains(ext)) return "Markdown";

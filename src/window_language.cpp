@@ -83,7 +83,11 @@ void Window::startLanguageServer(bool interactive) {
         auto program = args.takeFirst();
         if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
         if (program.isEmpty() || !QFileInfo(program).isFile()) {
-            if (!interactive) return;
+            if (!interactive) {
+                OutlineClient::log("not found", tr("Could not locate %1").arg(key));
+                statusBar()->showMessage(tr("Language server %1 was not found. Configure it from LSP Client.").arg(key), 6000);
+                return;
+            }
             if (QMessageBox::question(this, tr("Find language server"),
                 tr("MyEd could not locate %1. Browse to the installed executable?").arg(key)) != QMessageBox::Yes) return;
             program = QFileDialog::getOpenFileName(this, tr("Select %1 executable").arg(key));

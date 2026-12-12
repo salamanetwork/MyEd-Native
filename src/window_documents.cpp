@@ -30,6 +30,7 @@
 #include <QTimer>
 
 void Window::showTerminal() {
+        if (terminalDock->isVisible()) { terminalDock->hide(); return; }
         syncConsole();
         terminalDock->show();
         terminalDock->raise();

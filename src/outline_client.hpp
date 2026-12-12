@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QObject>
+#include <QFile>
+#include <QDateTime>
 #include <QProcess>
 #include <QTimer>
 #include <QDir>
@@ -57,7 +59,9 @@ public:
     explicit OutlineClient(QObject *parent) : QObject(parent) {
         connect(&process, &QProcess::readyReadStandardOutput, this, [this] { read(); });
         connect(&process, &QProcess::readyReadStandardError, this, [this] {
-            serverError = (serverError + process.readAllStandardError()).right(2048);
+            const auto bytes = process.readAllStandardError();
+            log("stderr", QString::fromLocal8Bit(bytes));
+            serverError = (serverError + bytes).right(2048);
         });
         connect(&process, &QProcess::started, this, [this] {
             send("initialize", {{"processId", qint64(QCoreApplication::applicationPid())},
@@ -68,7 +72,8 @@ public:
                     {"textDocument", QJsonObject{{"documentSymbol", QJsonObject{{"hierarchicalDocumentSymbolSupport", true}}}}}}}}, 1);
         });
         connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (!stopping && error == QProcess::FailedToStart) status(process.errorString());
+            log("process error", process.errorString());
+            if (!stopping && error == QProcess::FailedToStart) status(process.errorString() + "\n" + logPath());
         });
         connect(&process, &QProcess::finished, this, [this] {
             ready = false;
@@ -85,6 +90,7 @@ public:
     void start(const QString &program, const QStringList &arguments, const QString &directory) {
         stop();
         root = directory;
+        log("start", program + " " + arguments.join(' '));
         readBuffer.clear();
         serverError.clear();
         requestRevision.clear();
@@ -119,10 +125,14 @@ public:
         ready = false;
         currentUri.clear();
         openUri.clear();
+        openSources.clear();
+        openVersions.clear();
     }
     bool running() const { return process.state() != QProcess::NotRunning; }
     void update(const QString &file, const QString &kind, const QString &text) {
-        currentUri = file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(QUrl::FullyEncoded);
+        const auto uri = file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(QUrl::FullyEncoded);
+        if (uri == currentUri && kind == language && text == source) return;
+        currentUri = uri;
         language = kind;
         source = text;
         ++revision;
@@ -205,6 +215,22 @@ public:
     std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {};
     std::function<void(const QString &)> status = [](const QString &) {};
 
+    static QString logPath() {
+        return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/logs/language-server.log";
+    }
+    static void log(const QString &event, const QString &detail) {
+        const auto path = logPath();
+        if (!QDir().mkpath(QFileInfo(path).absolutePath())) return;
+        if (QFileInfo(path).size() > 2 * 1024 * 1024) {
+            QFile::remove(path + ".previous");
+            QFile::rename(path, path + ".previous");
+        }
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append))
+            file.write((QDateTime::currentDateTimeUtc().toString(Qt::ISODate) + " [" + event + "] " +
+                detail.left(32768) + "\n").toUtf8());
+    }
+
 private:
     QProcess process;
     QTimer debounce;
@@ -234,20 +260,26 @@ private:
         process.write("Content-Length: " + QByteArray::number(packet.size()) + "\r\n\r\n" + packet);
     }
     int syncedRevision = -1;
+    QHash<QString, QString> openSources;
+    QHash<QString, int> openVersions;
     void synchronize(bool withSymbols = true) {
-        if (openUri != currentUri) {
-            if (!openUri.isEmpty()) send("textDocument/didClose", {{"textDocument", QJsonObject{{"uri", openUri}}}});
-            openUri = currentUri;
-            version = 0;
-            if (!openUri.isEmpty()) send("textDocument/didOpen", {{"textDocument",
-                QJsonObject{{"uri", openUri}, {"languageId", language}, {"version", ++version}, {"text", source}}}});
-        } else if (!openUri.isEmpty() && syncedRevision != revision) {
-            send("textDocument/didChange", {{"textDocument", QJsonObject{{"uri", openUri}, {"version", ++version}}},
-                {"contentChanges", QJsonArray{QJsonObject{{"text", source}}}}});
+        openUri = currentUri;
+        if (!openUri.isEmpty()) {
+            version = openVersions.value(openUri);
+            if (!openSources.contains(openUri)) {
+                send("textDocument/didOpen", {{"textDocument",
+                    QJsonObject{{"uri", openUri}, {"languageId", language}, {"version", ++version}, {"text", source}}}});
+            } else if (openSources.value(openUri) != source) {
+                send("textDocument/didChange", {{"textDocument", QJsonObject{{"uri", openUri}, {"version", ++version}}},
+                    {"contentChanges", QJsonArray{QJsonObject{{"text", source}}}}});
+            }
+            openSources.insert(openUri, source);
+            openVersions.insert(openUri, version);
         }
         syncedRevision = revision;
         if (openUri.isEmpty() || !withSymbols) return;
-        if (requestRevision.size() > 64) requestRevision.clear();
+        for (const auto id : requestRevision.keys()) send("$/cancelRequest", {{"id", id}});
+        requestRevision.clear();
         requestRevision.insert(++requestId, revision);
         send("textDocument/documentSymbol", {{"textDocument", QJsonObject{{"uri", openUri}}}}, requestId);
     }
@@ -304,7 +336,8 @@ private:
             return;
         }
         if (id.toInt() == 1) {
-            if (response.contains("error")) { status(tr("Language server initialization failed.")); return; }
+            if (response.contains("error")) { log("initialize error", QString::fromUtf8(QJsonDocument(response.value("error").toObject()).toJson())); status(tr("Language server initialization failed. Log: %1").arg(logPath())); return; }
+            log("initialize", "Language server ready");
             ready = true;
             send("initialized", {});
             status(tr("Language server ready"));
