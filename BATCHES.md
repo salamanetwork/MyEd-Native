@@ -84,7 +84,7 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 74. Active caret spotlight
 75. Caret width/blinking settings
 
-## 76–100: implemented locally in 0.4.0; validation in progress
+## 76–100: 0.4.0 Windows build, native_smoke and installer passed; interactive acceptance pending
 76. Line height/letter spacing
 77. Arabic/symbol fallback font
 78. Font glyph availability checks

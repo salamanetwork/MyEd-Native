@@ -65,7 +65,12 @@ Real HTML/CSS/JS/Python server acceptance and multi-monitor/drag interactions re
 ## Current work: 0.4.0, batch 76–100
 The verified 0.3.9 baseline was restored from 975818cea6eb31e3213f895f57806efedf62acb7,
 and every baseline blob was checked against GitHub before adding this batch.
-Implementation and validation are in progress. Scope and limits are documented in
+Windows Release compilation, native_smoke (3.93 seconds) and installer packaging passed
+on 2026-12-12 in run 49023426766 for commit cbc819060dc1ee772c3adc3de013652f3666472a
+on feature/batch-76-100. Main remains unchanged. Installer artifact:
+https://github.com/salamanetwork/MyEd-Native/actions/runs/49023426766/artifacts/16638032043
+Artifact archive SHA-256: 9b9d3f255f7d63a77137c3fd9cf0cc233b75246f9b203d757d25553035872319.
+Scope and limits are documented in
 `docs/BATCH_76_100_AR.md`; the separate-process API is specified in `docs/EXTENSIONS.md`.
 New checks cover Markdown headings/tables/embedded export, PDF creation, line geometry,
 project configuration, stdin/environment/task logs and extension handshakes/edit/error handling.
