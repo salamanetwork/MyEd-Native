@@ -7,7 +7,11 @@ The user received the installer and reported successful testing.
 This supersedes earlier statements that 0.3.7 was uncompiled.
 
 ## Current work: 0.3.8, batch 26–50
-Implementation is being validated. See BATCHES.md for the authoritative numbered list.
+Windows compilation, native_smoke and installer packaging passed on 2026-12-12 in run
+48987651122 for fc848cb122e3c71494470596e7e7b91071ae8649 on feature/batch-26-50.
+Main remains at the user-tested 0.3.7 baseline. Interactive acceptance of the new tools
+is pending. See BATCHES.md for the authoritative numbered list and docs/BATCH_26_50.md
+for the Arabic test guide.
 The original 26–50 list was supplied by the user on 2026-12-12.
 
 ### First-batch follow-ups
