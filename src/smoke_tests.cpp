@@ -208,6 +208,17 @@ int runSmokeTests(QApplication &app, Window &window) {
     Document encoded("encoding.txt", "text"); encoded.encodingName = "UTF-16LE";
     if (!encoded.isDirty() || !encoded.hasFormatChanges()) return 75;
     encoded.markSaved(); if (encoded.isDirty()) return 76;
+    Document occurrences("occurrences.txt", "one one one");
+    occurrences.source->moveCursor(QTextCursor::Start);
+    occurrences.source->selectNextOccurrence();
+    occurrences.source->selectNextOccurrence(true);
+    if (occurrences.source->textCursor().selectionStart() != 4) return 77;
+    QApplication::sendEvent(occurrences.source, &typed);
+    if (occurrences.source->toPlainText() != "one x one") return 78;
+    const QString ordered = "{\"z\":1,\"a\":\"space inside\"}";
+    const auto formattedJson = ContentTools::formatJson(ordered, false, 2);
+    if (ContentTools::formatJson(formattedJson, true) != ordered || formattedJson.indexOf("z") > formattedJson.indexOf("a")) return 79;
+    if (ContentTools::expandHtml("div>span+a") != "<div><span></span><a></a></div>") return 80;
     Document history("history.txt", "");
     for (int i = 0; i < 25; ++i) history.source->insertPlainText("x");
     for (int i = 0; i < 25; ++i) history.source->undo();

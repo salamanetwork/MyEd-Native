@@ -241,7 +241,10 @@ void Window::openFile(const QString &path, bool report) {
             return;
         }
         const auto bytes = file.readAll();
-        const auto encoding = QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8);
+        const auto remembered = QSettings().value("files/encoding/" + QString::fromLatin1(canonical.toUtf8().toHex())).toString();
+        const auto preferred = remembered == "System" ? std::optional<QStringConverter::Encoding>(QStringConverter::System)
+            : QStringConverter::encodingForName(remembered.toUtf8());
+        const auto encoding = QStringConverter::encodingForData(bytes).value_or(preferred.value_or(QStringConverter::Utf8));
         QStringDecoder decode(encoding);
         const QString text = decode(bytes);
         if (decode.hasError() || text.contains(QChar::Null)) {
@@ -305,15 +308,18 @@ bool Window::save(Document *doc, bool as) {
         const auto codec = doc->encodingName == "System" ? std::optional<QStringConverter::Encoding>(QStringConverter::System)
             : QStringConverter::encodingForName(doc->encodingName.toUtf8());
         if (!codec) { problem(tr("Unsupported output encoding.")); return false; }
-        QStringEncoder encoder(*codec, doc->utf8Bom ? QStringConverter::Flags(QStringConverter::Flag::WriteBom) : QStringConverter::Flags{});
+        const bool writeBom = doc->utf8Bom && *codec != QStringConverter::Latin1 && *codec != QStringConverter::System;
+        QStringEncoder encoder(*codec, writeBom ? QStringConverter::Flags(QStringConverter::Flag::WriteBom) : QStringConverter::Flags{});
         const QByteArray bytes = encoder(text);
         if (encoder.hasError()) { problem(tr("Some characters cannot be represented in this encoding. Choose UTF-8. Nothing was written.")); return false; }
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
             problem(file.errorString());
             return false;
         }
+        doc->utf8Bom = writeBom;
         const auto previousPath = doc->path;
         doc->path = QFileInfo(path).canonicalFilePath();
+        QSettings().setValue("files/encoding/" + QString::fromLatin1(doc->path.toUtf8().toHex()), doc->encodingName);
         if (QFileInfo(previousPath).suffix() != QFileInfo(doc->path).suffix()) {
             doc->setLanguage(Document::detect(doc->path));
             if (!doc->canPreview()) setMode(true, false);
@@ -339,6 +345,7 @@ bool Window::confirm(Document *doc) {
             const auto reviewedText = doc->source->toPlainText();
             const auto reviewedEnding = doc->lineEnding;
             const bool reviewedBom = doc->utf8Bom;
+            const auto reviewedEncoding = doc->encodingName;
             QMessageBox box(QMessageBox::Question, tr("Unsaved Changes"),
                 tr("Save changes to %1?").arg(tabs.tabText(tabs.indexOf(doc))), QMessageBox::NoButton, this);
             auto *saveButton = doc->path.isEmpty() ? nullptr : box.addButton(QMessageBox::Save);
@@ -354,7 +361,7 @@ bool Window::confirm(Document *doc) {
             }
             if ((answer == discard || answer == saveAs || (saveButton && answer == saveButton)) &&
                 (doc->source->toPlainText() != reviewedText || doc->lineEnding != reviewedEnding ||
-                 doc->utf8Bom != reviewedBom)) continue;
+                 doc->utf8Bom != reviewedBom || doc->encodingName != reviewedEncoding)) continue;
             return answer == discard || (answer == saveAs && save(doc, true)) ||
                    (saveButton && answer == saveButton && save(doc));
         }

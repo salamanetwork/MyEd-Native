@@ -14,6 +14,12 @@
 
 void Window::addContentTools(QMenu *file, QMenu *edit, QMenu *tools) {
     auto *templates = file->addMenu(tr("New from Template"));
+    templates->addAction(tr("Configure Author…"), this, [this] {
+        QSettings settings; bool ok = false;
+        const auto author = QInputDialog::getText(this, tr("Template Author"), tr("Author"), QLineEdit::Normal,
+            settings.value("templates/author").toString(), &ok);
+        if (ok) settings.setValue("templates/author", author);
+    });
     templates->addAction(tr("Configure License Header…"), this, [this] {
         QSettings settings;
         bool ok = false;
@@ -37,7 +43,8 @@ void Window::addContentTools(QMenu *file, QMenu *edit, QMenu *tools) {
     });
     templates->addAction(tr("Create File…"), this, [this] {
         QMap<QString, QString> builtins{
-            {"C/C++ source", "#include <iostream>\n\nint main() {\n    ${0}\n    return 0;\n}\n"},
+            {"C source", "#include <stdio.h>\n\nint main(void) {\n    ${0}\n    return 0;\n}\n"},
+            {"C++ source", "#include <iostream>\n\nint main() {\n    ${0}\n    return 0;\n}\n"},
             {"C++ class", "#pragma once\n\nclass ${1:ClassName}\n{\npublic:\n    ${0}\n};\n"},
             {"Java class", "public class ${1:ClassName} {\n    ${0}\n}\n"},
             {"Java interface", "public interface ${1:InterfaceName} {\n    ${0}\n}\n"},
@@ -108,7 +115,9 @@ void Window::addContentTools(QMenu *file, QMenu *edit, QMenu *tools) {
         if (!ok) return;
         auto lines = body.split('\n');
         const bool python = current()->language == "Python";
-        const auto prefix = indent + (python ? QString(4, ' ') : QString());
+        const auto level = QSettings().value("editor/indentSpaces", true).toBool()
+            ? QString(qBound(1, QSettings().value("editor/indentWidth", 4).toInt(), 8), ' ') : QString("\t");
+        const auto prefix = indent + (python ? level : QString());
         for (auto &line : lines) line.prepend(prefix);
         cursor.beginEditBlock();
         if (python) { cursor.movePosition(QTextCursor::EndOfBlock); cursor.insertText("\n" + lines.join('\n')); }

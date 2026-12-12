@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QProcess>
+#include <QThreadPool>
 #include <QStringConverter>
 #include <QCryptographicHash>
 
@@ -41,6 +42,7 @@ void Window::addFileInspectionTools(QMenu *file, QMenu *tools) {
         if (decode.hasError() || text.contains(QChar::Null)) { problem(tr("Invalid text for this encoding.")); return; }
         addDocument(canonical, text);
         current()->encodingName = name;
+        QSettings().setValue("files/encoding/" + QString::fromLatin1(canonical.toUtf8().toHex()), name);
         current()->utf8Bom = bytes.startsWith("\xef\xbb\xbf") || bytes.startsWith("\xff\xfe") || bytes.startsWith("\xfe\xff") || bytes.startsWith(QByteArray("\x00\x00\xfe\xff", 4));
         current()->lineEnding = text.contains("\r\n") ? QByteArray("\r\n") : text.contains('\r') ? QByteArray("\r") : QByteArray("\n");
         current()->markSaved(); current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256); label(current());
@@ -63,6 +65,7 @@ void Window::addFileInspectionTools(QMenu *file, QMenu *tools) {
         const int position = doc->source->textCursor().position();
         doc->source->setPlainText(text);
         doc->encodingName = name;
+        QSettings().setValue("files/encoding/" + QString::fromLatin1(doc->path.toUtf8().toHex()), name);
         doc->utf8Bom = bytes.startsWith("\xef\xbb\xbf") || bytes.startsWith("\xff\xfe") || bytes.startsWith("\xfe\xff") || bytes.startsWith(QByteArray("\x00\x00\xfe\xff", 4));
         doc->lineEnding = bytes.contains("\r\n") ? QByteArray("\r\n") : QByteArray("\n");
         if (text.contains("\r\n")) doc->lineEnding = "\r\n";
@@ -88,25 +91,33 @@ void Window::addFileInspectionTools(QMenu *file, QMenu *tools) {
         QFile input(path);
         if (!input.open(QIODevice::ReadOnly)) { problem(input.errorString()); return; }
         const auto data = input.read(1024 * 1024);
-        QString output;
-        if (input.size() > data.size()) output = tr("Preview limited to the first 1 MiB.\n");
-        for (int offset = 0; offset < data.size(); offset += 16) {
-            output += QString::number(offset, 16).rightJustified(8, '0') + "  ";
-            QString ascii;
-            for (int i = 0; i < 16; ++i) {
-                if (offset + i < data.size()) {
-                    const auto byte = static_cast<unsigned char>(data.at(offset + i));
-                    output += QString::number(byte, 16).rightJustified(2, '0') + ' ';
-                    ascii += byte >= 32 && byte < 127 ? QChar(byte) : QChar('.');
-                } else output += "   ";
-            }
-            output += " |" + ascii + "|\n";
-        }
+        const bool truncated = input.size() > data.size();
         auto *dialog = new QDialog(this); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(tr("Hex: %1 — Read Only").arg(QFileInfo(path).fileName())); dialog->resize(900, 600);
         auto *layout = new QVBoxLayout(dialog); auto *view = new QPlainTextEdit(dialog);
         view->setReadOnly(true); view->setFont(codeFont()); view->setLineWrapMode(QPlainTextEdit::NoWrap);
-        view->setPlainText(output); layout->addWidget(view); dialog->show();
+        view->setPlainText(tr("Preparing Hex preview in background…")); layout->addWidget(view); dialog->show();
+        const QPointer<QDialog> owner(dialog);
+        QThreadPool::globalInstance()->start([data, truncated, owner, view] {
+            QString output;
+            output.reserve(data.size() * 5);
+            if (truncated) output = "Preview limited to the first 1 MiB.\n";
+            for (int offset = 0; offset < data.size(); offset += 16) {
+                output += QString::number(offset, 16).rightJustified(8, '0') + "  ";
+                QString ascii;
+                for (int i = 0; i < 16; ++i) {
+                    if (offset + i < data.size()) {
+                        const auto byte = static_cast<unsigned char>(data.at(offset + i));
+                        output += QString::number(byte, 16).rightJustified(2, '0') + ' ';
+                        ascii += byte >= 32 && byte < 127 ? QChar(byte) : QChar('.');
+                    } else output += "   ";
+                }
+                output += " |" + ascii + "|\n";
+            }
+            QMetaObject::invokeMethod(qApp, [owner, view, output] {
+                if (owner) view->setPlainText(output);
+            }, Qt::QueuedConnection);
+        });
     });
     tools->addAction(tr("Browse Archive (Read Only)…"), this, [this] { inspectArchive(); });
 }
@@ -183,6 +194,7 @@ void Window::openCsv() {
     QStringDecoder decode(*codec); const QString text = decode(bytes);
     if (decode.hasError() || text.contains(QChar::Null)) { problem(tr("Invalid text for this encoding.")); return; }
     addDocument(canonical, text); current()->encodingName = name;
+        QSettings().setValue("files/encoding/" + QString::fromLatin1(canonical.toUtf8().toHex()), name);
     current()->utf8Bom = bytes.startsWith("\xef\xbb\xbf") || bytes.startsWith("\xff\xfe") || bytes.startsWith("\xfe\xff") || bytes.startsWith(QByteArray("\x00\x00\xfe\xff", 4));
     current()->lineEnding = text.contains("\r\n") ? QByteArray("\r\n") : text.contains('\r') ? QByteArray("\r") : QByteArray("\n");
     current()->markSaved(); current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256); label(current()); previewCsv();

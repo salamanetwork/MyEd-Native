@@ -166,7 +166,8 @@ public:
         auto found = document()->find(word, start);
         if (found.isNull()) found = document()->find(word, 0);
         if (found.isNull() || found.selectionStart() == caret.selectionStart()) return;
-        if (skip && !extraCarets.isEmpty()) extraCarets.removeLast();
+        if (skip && extraCarets.isEmpty()) { setTextCursor(found); markLine(); return; }
+        if (skip) extraCarets.removeLast();
         extraCarets.append(found);
         normalizeCarets();
         markLine();
@@ -352,7 +353,8 @@ public:
                 row->setText(row->text() + "  ·  " + detail);
             row->setIcon(codeIcon(this, item.value("kind").toInt(), true));
             row->setData(word, Qt::UserRole + 1);
-            row->setData((detail + "\n\n" + lspText(item.value("documentation"))).trimmed(), Qt::UserRole + 2);
+            row->setData(activeSnippetBodies.contains(word) ? "~~~\n" + activeSnippetBodies.value(word) + "\n~~~"
+                : (detail + "\n\n" + lspText(item.value("documentation"))).trimmed(), Qt::UserRole + 2);
             suggestions.appendRow(row);
         }
         completion.setCompletionPrefix(prefix);

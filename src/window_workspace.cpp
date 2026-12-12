@@ -461,7 +461,8 @@ void Window::checkpoint(Document *doc) {
     if (!QDir().mkpath(folder.absolutePath())) return;
     if (doc->recoveryPath.isEmpty())
         doc->recoveryPath = folder.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json");
-    const auto bytes = QJsonDocument(QJsonObject{{"path", doc->path}, {"text", text}}).toJson(QJsonDocument::Compact);
+    const auto bytes = QJsonDocument(QJsonObject{{"path", doc->path}, {"text", text}, {"encoding", doc->encodingName},
+        {"eol", QString::fromLatin1(doc->lineEnding)}, {"bom", doc->utf8Bom}}).toJson(QJsonDocument::Compact);
     QSaveFile output(doc->recoveryPath);
     if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size()) output.commit();
 }
@@ -480,6 +481,10 @@ void Window::recoverDocuments() {
         if (!data.value("text").isString()) continue;
         addDocument({}, data.value("text").toString());
         auto *doc = current();
+        doc->encodingName = data.value("encoding").toString("UTF-8");
+        doc->lineEnding = data.value("eol").toString("\n").toLatin1();
+        if (doc->lineEnding != "\n" && doc->lineEnding != "\r" && doc->lineEnding != "\r\n") doc->lineEnding = "\n";
+        doc->utf8Bom = data.value("bom").toBool();
         doc->recoveryPath = file;
         doc->markRecovered();
         doc->record(tr("Recovered from a previous session"));

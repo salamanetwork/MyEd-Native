@@ -34,6 +34,39 @@ inline bool decodeJsonString(const QString &text, QString &output) {
     output = doc.array().first().toString();
     return true;
 }
+// Call only after JSON validation. Keep key order and number spelling intact.
+inline QString formatJson(const QString &text, bool compact, int width = 4) {
+    QString out;
+    bool quoted = false, escaped = false;
+    int depth = 0;
+    QChar previous;
+    const auto newline = [&] { if (!compact) out += "\n" + QString(qMax(0, depth) * width, ' '); };
+    for (int i = 0; i < text.size(); ++i) {
+        const auto ch = text.at(i);
+        if (quoted) {
+            out += ch;
+            if (escaped) escaped = false;
+            else if (ch == '\\') escaped = true;
+            else if (ch == '"') quoted = false;
+            continue;
+        }
+        if (ch.isSpace()) continue;
+        if (ch == '"') { quoted = true; out += ch; }
+        else if (ch == '{' || ch == '[') {
+            out += ch; ++depth;
+            int next = i + 1; while (next < text.size() && text.at(next).isSpace()) ++next;
+            if (next < text.size() && text.at(next) != '}' && text.at(next) != ']') newline();
+        } else if (ch == '}' || ch == ']') {
+            --depth;
+            if (previous != '{' && previous != '[') newline();
+            out += ch;
+        } else if (ch == ',') { out += ch; newline(); }
+        else if (ch == ':') { out += compact ? ":" : ": "; }
+        else out += ch;
+        previous = ch;
+    }
+    return out;
+}
 inline bool parseCsv(const QString &text, QChar separator, QList<QStringList> &rows, QString &error) {
     rows.clear();
     QStringList row;
@@ -91,17 +124,14 @@ inline bool voidTag(const QString &name) {
 // Deliberately bounded Emmet-style subset: tag, .class, #id, >, + and *N.
 inline QString expandHtml(const QString &input, int depth = 0) {
     if (depth > 12 || input.size() > 256) return {};
-    const auto siblings = input.split('+');
-    if (siblings.size() > 1) {
-        QString output;
-        for (const auto &part : siblings) {
-            const auto expanded = expandHtml(part, depth + 1);
-            if (expanded.isEmpty() || output.size() + expanded.size() > 65536) return {};
-            output += expanded;
-        }
-        return output;
-    }
     const int child = input.indexOf('>');
+    const int sibling = input.indexOf('+');
+    if (sibling >= 0 && (child < 0 || sibling < child)) {
+        const auto left = expandHtml(input.left(sibling), depth + 1);
+        const auto right = expandHtml(input.mid(sibling + 1), depth + 1);
+        if (left.isEmpty() || right.isEmpty() || left.size() + right.size() > 65536) return {};
+        return left + right;
+    }
     const auto head = child < 0 ? input : input.left(child);
     const auto match = QRegularExpression(R"(^([a-zA-Z][\w:-]*|)([.#][\w-]+)*?(?:\*([0-9]+))?$)").match(head);
     if (!match.hasMatch() || head.isEmpty()) return {};

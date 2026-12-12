@@ -19,11 +19,11 @@ void Window::addTextOperations(QMenu *edit) {
         if (current()) current()->source->completeStatement();
     });
     auto *carets = edit->addMenu(tr("Multiple Cursors"));
-    carets->addAction(tr("Add Cursor Above"), this, [this] { if (current()) current()->source->addCaretVertically(true); });
-    carets->addAction(tr("Add Cursor Below"), this, [this] { if (current()) current()->source->addCaretVertically(false); });
-    carets->addAction(tr("Select Next Occurrence"), this, [this] { if (current()) current()->source->selectNextOccurrence(); });
-    carets->addAction(tr("Skip to Next Occurrence"), this, [this] { if (current()) current()->source->selectNextOccurrence(true); });
-    carets->addAction(tr("Split Selection into Cursors"), this, [this] { if (current()) current()->source->splitSelectionCarets(false); });
+    carets->addAction(tr("Add Cursor Above"), QKeySequence("Ctrl+Alt+Up"), this, [this] { if (current()) current()->source->addCaretVertically(true); });
+    carets->addAction(tr("Add Cursor Below"), QKeySequence("Ctrl+Alt+Down"), this, [this] { if (current()) current()->source->addCaretVertically(false); });
+    carets->addAction(tr("Select Next Occurrence"), QKeySequence("Ctrl+D"), this, [this] { if (current()) current()->source->selectNextOccurrence(); });
+    carets->addAction(tr("Skip to Next Occurrence"), QKeySequence("Ctrl+K"), this, [this] { if (current()) current()->source->selectNextOccurrence(true); });
+    carets->addAction(tr("Split Selection into Cursors"), QKeySequence("Ctrl+Shift+L"), this, [this] { if (current()) current()->source->splitSelectionCarets(false); });
     carets->addAction(tr("Rectangular Selection from Endpoints"), this, [this] { if (current()) current()->source->splitSelectionCarets(true); });
     auto *snippets = edit->addMenu(tr("Snippets"));
     snippets->addAction(tr("Global Snippets…"), this, [this] { snippetLibrary(false); });
@@ -191,14 +191,14 @@ void Window::addTextOperations(QMenu *edit) {
     menu->addAction(tr("Move Selection to New File…"), this, [this] {
         if (!current()) return;
         const QPointer<Document> original = current()->focusedDocument();
-        auto *editor = original->source;
+        const QPointer<QPlainTextEdit> editor = current()->focusedEditor();
         auto cursor = editor->textCursor();
         if (!cursor.hasSelection() || editor->isReadOnly()) return;
         const auto snapshot = editor->toPlainText();
         QString text = cursor.selectedText();
         text.replace(QChar::ParagraphSeparator, '\n');
         const auto path = QFileDialog::getSaveFileName(this, tr("Move Selection to New File"));
-        if (path.isEmpty() || !original || original->source->toPlainText() != snapshot) return;
+        if (path.isEmpty() || !original || !editor || editor->toPlainText() != snapshot) return;
         const auto canonical = QFileInfo(path).canonicalFilePath();
         for (int i = 0; i < tabs.count(); ++i)
             if (!canonical.isEmpty() && static_cast<Document *>(tabs.widget(i))->path == canonical) {

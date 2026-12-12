@@ -64,6 +64,15 @@ void Window::addDataTools(QMenu *file, QMenu *edit, QMenu *tools) {
         const auto bytes = text.toUtf8();
         QJsonParseError error;
         auto doc = QJsonDocument::fromJson(bytes, &error);
+        bool scalar = false;
+        if (error.error != QJsonParseError::NoError) {
+            QJsonParseError wrappedError;
+            const auto wrapped = QJsonDocument::fromJson("[" + bytes + "]", &wrappedError);
+            if (wrappedError.error == QJsonParseError::NoError && wrapped.array().size() == 1 &&
+                !wrapped.array().first().isObject() && !wrapped.array().first().isArray()) {
+                scalar = true; error.error = QJsonParseError::NoError;
+            }
+        }
         if (error.error != QJsonParseError::NoError) {
             const int origin = selected ? cursor.selectionStart() : 0;
             cursor.setPosition(qMin(editor->document()->characterCount() - 1,
@@ -73,11 +82,12 @@ void Window::addDataTools(QMenu *file, QMenu *edit, QMenu *tools) {
         }
         if (mode == 0) { statusBar()->showMessage(tr("Valid JSON"), 5000); return; }
         if (editor->isReadOnly()) return;
-        if (mode == 3) {
+        if (mode == 3 && !scalar) {
             const auto sorted = ContentTools::sortedJson(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()));
             doc = sorted.isArray() ? QJsonDocument(sorted.toArray()) : QJsonDocument(sorted.toObject());
         }
-        const auto formatted = QString::fromUtf8(doc.toJson(mode == 2 ? QJsonDocument::Compact : QJsonDocument::Indented));
+        const auto formatted = mode == 3 && !scalar ? QString::fromUtf8(doc.toJson(QJsonDocument::Indented))
+            : ContentTools::formatJson(text, mode == 2, qBound(1, QSettings().value("editor/indentWidth", 4).toInt(), 8));
         if (!selected) cursor.select(QTextCursor::Document);
         cursor.insertText(formatted); editor->setTextCursor(cursor);
     };
