@@ -56,6 +56,8 @@ Limits and supported scope:
 - Caret Spotlight and caret width/blinking are configurable. Qt blinking duration is application-wide.
 
 ## Validation
-Windows compilation, synthetic parallel-server routing, nested split restoration, transfer/undo,
-scanner exclusion, Markdown relocation and stale-write protection tests are required before delivery.
+Windows Release compilation and native_smoke passed in run 49010090223. Coverage includes
+synthetic parallel-server routing, process retention, cached diagnostics, npm wrappers when Node
+is available, nested split restoration, transfer/undo, scanner exclusions, Markdown relocation
+and stale-write protection. Installer packaging also passed.
 Manual acceptance is still needed with real installed language servers and multi-monitor/window-manager setups.

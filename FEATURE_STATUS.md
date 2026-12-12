@@ -6,7 +6,7 @@ Windows compilation, native_smoke and installer packaging passed in run 48962511
 The user received the installer and reported successful testing.
 This supersedes earlier statements that 0.3.7 was uncompiled.
 
-## Current work: 0.3.8, batch 26–50
+## Validated 0.3.8 baseline, batch 26–50
 Windows compilation, native_smoke and installer packaging passed on 2026-12-12 in run
 48987651122 for fc848cb122e3c71494470596e7e7b91071ae8649 on feature/batch-26-50.
 Main remains at the user-tested 0.3.7 baseline. Interactive acceptance of the new tools
@@ -54,7 +54,10 @@ The original 26–50 list was supplied by the user on 2026-12-12.
 - Broaden interactive tests across languages and platforms.
 
 ## Current work: 0.3.9, parallel language servers and batch 51–75
-Implementation is local and validation is in progress. See docs/BATCH_51_75.md for scope,
+Windows Release compilation, native_smoke and setup packaging passed in run 49010090223
+for commit 7fa48c0917eb4c31e5a120b1143dfa7d8582fe64 on feature/batch-51-75.
+The branch contains the 0.3.8 work accepted by the user plus this batch. Main has not been changed.
+See docs/BATCH_51_75_AR.md for the Arabic guide and docs/BATCH_51_75.md for scope,
 commands and limitations. The test suite includes a synthetic multi-process LSP server fixture;
 this verifies routing and process retention without requiring externally installed servers.
 Real HTML/CSS/JS/Python server acceptance and multi-monitor/drag interactions remain manual checks.

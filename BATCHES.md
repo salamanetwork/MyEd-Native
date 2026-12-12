@@ -30,7 +30,7 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 24. Snippet import/export
 25. Snippet preview
 
-## 26–50: current batch 0.3.8
+## 26–50: user-accepted 0.3.8 baseline
 26. Contextual snippet suggestions
 27. Language file templates
 28. Class/test/interface templates
@@ -57,7 +57,7 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 49. Save As with encoding
 50. Read-only archive browsing
 
-## 51–75: implemented locally in 0.3.9; validation in progress
+## 51–75: 0.3.9 Windows build and automated checks passed; interactive acceptance pending
 51. Modified project files
 52. Import dependency tree
 53. Broken Markdown links
