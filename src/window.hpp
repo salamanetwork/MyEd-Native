@@ -1,6 +1,7 @@
 #pragma once
 
 #include "document.hpp"
+#include "project_index.hpp"
 #include "command_console.hpp"
 #include "outline_client.hpp"
 #include "terminal.hpp"
@@ -83,12 +84,15 @@ private:
     QPointer<Editor> completionEditor;
     QString indexRoot;
     QHash<QString, QSet<QString>> projectSymbols;
-    std::unique_ptr<QDirIterator> indexFiles;
+    std::future<ProjectIndexResult> indexJob;
+    std::shared_ptr<std::atomic_bool> indexCancel;
+    std::shared_ptr<std::atomic_int> indexProgress;
+    QString runningIndexRoot;
     QTimer indexTimer;
-    int indexedFiles = 0;
 
     void indexWorkspace();
     void scanWorkspace();
+    void cancelProjectIndex();
     QAction *menuBarToggle = nullptr;
     QLabel parameterHelp;
     QDockWidget *parametersDock = nullptr;
@@ -150,6 +154,8 @@ private:
     void refreshOutline(bool clear = true);
     QLineEdit symbolFilter;
     void filterSymbols();
+    void renderSymbols(const QJsonArray &values);
+    quint64 symbolRenderGeneration = 0;
     void addSymbols(const QJsonArray &values, QTreeWidgetItem *parent = nullptr, int depth = 0);
     void showDiagnostics(const QJsonArray &entries);
     void requestDefinition(bool declaration = false);

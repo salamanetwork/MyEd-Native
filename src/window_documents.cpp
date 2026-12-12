@@ -3,6 +3,8 @@
 #include <QDialog>
 #include <QListWidget>
 #include <QDropEvent>
+#include <QTabBar>
+#include <QMouseEvent>
 #include <QDragEnterEvent>
 #include <QMimeData>
 #include <QCryptographicHash>
@@ -130,6 +132,13 @@ void Window::addDocument(const QString &path, const QString &text) {
     }
 
 bool Window::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == tabs.tabBar() && event->type() == QEvent::MouseButtonDblClick) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton && tabs.tabBar()->tabAt(mouse->position().toPoint()) < 0) {
+            addDocument({}, {});
+            return true;
+        }
+    }
     if (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove &&
         event->type() != QEvent::Drop) return QMainWindow::eventFilter(watched, event);
     auto *drop = static_cast<QDropEvent *>(event);
@@ -284,6 +293,7 @@ bool Window::save(Document *doc, bool as) {
         syncConsole();
         refreshOutline();
         if (doc == current()) scheduleLanguageServer();
+        if (!indexRoot.isEmpty()) { indexRoot.clear(); indexWorkspace(); }
         return true;
     }
 
@@ -379,6 +389,8 @@ void Window::setMode(bool source, bool preview) {
     }
 
 Window::~Window() {
+    if (indexCancel) indexCancel->store(true);
+    if (indexJob.valid()) indexJob.wait();
     for (int i = 0; i < tabs.count(); ++i)
         static_cast<Document *>(tabs.widget(i))->closeCodeSplit();
 }

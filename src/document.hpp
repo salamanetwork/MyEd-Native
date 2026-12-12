@@ -152,6 +152,8 @@ public:
     bool lastDirty = false;
     QStringList trail;
     std::function<void(QPlainTextEdit *)> configureSplit;
+    int symbolRevision = -1;
+    QJsonArray cachedSymbols;
     QString language;
     QTimer previewRefresh;
     QString path;

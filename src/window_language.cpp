@@ -9,6 +9,8 @@
 #include <QTextBlock>
 #include <QVBoxLayout>
 #include <QDockWidget>
+#include <QElapsedTimer>
+#include <QSignalBlocker>
 #include <functional>
 #include <memory>
 #include <QSettings>
@@ -126,7 +128,8 @@ void Window::configureServer() {
 
 void Window::refreshOutline(bool clear) {
         if (clear) {
-            symbols.clear();
+            renderSymbols(current() && current()->symbolRevision == current()->source->document()->revision()
+                ? current()->cachedSymbols : QJsonArray());
             problems.clear();
         }
         const auto *doc = current();
@@ -136,6 +139,42 @@ void Window::refreshOutline(bool clear) {
         }
         outline.update(doc->path, languageId(doc), doc->source->toPlainText());
     }
+
+void Window::renderSymbols(const QJsonArray &values) {
+    const quint64 generation = ++symbolRenderGeneration;
+    symbols.clear();
+    struct PendingSymbol { QJsonObject definition; QTreeWidgetItem *parent; int depth; };
+    auto queue = std::make_shared<QList<PendingSymbol>>();
+    for (const auto &value : values) queue->append(PendingSymbol{value.toObject(), nullptr, 0});
+    auto offset = std::make_shared<qsizetype>(0);
+    auto *timer = new QTimer(this);
+    timer->setInterval(0);
+    connect(timer, &QTimer::timeout, this, [this, timer, queue, offset, generation] {
+        if (generation != symbolRenderGeneration) { timer->stop(); timer->deleteLater(); return; }
+        QElapsedTimer budget;
+        budget.start();
+        symbols.setUpdatesEnabled(false);
+        const QSignalBlocker blocker(symbols);
+        int count = 0;
+        while (*offset < queue->size() && count++ < 100 && budget.elapsed() < 6) {
+            auto pending = queue->at((*offset)++);
+            if (pending.depth > 48 || pending.definition.value("name").toString().isEmpty()) continue;
+            const auto children = pending.definition.take("children").toArray();
+            const int oldCount = pending.parent ? pending.parent->childCount() : symbols.topLevelItemCount();
+            addSymbols(QJsonArray{pending.definition}, pending.parent, pending.depth);
+            auto *item = pending.parent ? pending.parent->child(oldCount) : symbols.topLevelItem(oldCount);
+            for (const auto &child : children)
+                queue->append(PendingSymbol{child.toObject(), item, pending.depth + 1});
+        }
+        symbols.setUpdatesEnabled(true);
+        if (*offset == queue->size()) {
+            filterSymbols();
+            timer->stop();
+            timer->deleteLater();
+        }
+    });
+    timer->start();
+}
 
 void Window::filterSymbols() {
         const auto filter = symbolFilter.text().trimmed();
@@ -153,6 +192,7 @@ void Window::filterSymbols() {
 
 void Window::addSymbols(const QJsonArray &values, QTreeWidgetItem *parent, int depth) {
         if (depth > 48) return;
+        static QHash<int, QIcon> icons;
         for (const auto &value : values) {
             const auto definition = value.toObject();
             const auto name = definition.value("name").toString();
@@ -178,7 +218,8 @@ void Window::addSymbols(const QJsonArray &values, QTreeWidgetItem *parent, int d
             if (range.isEmpty()) range = location.value("range").toObject();
             const auto position = range.value("start").toObject();
             auto *item = new QTreeWidgetItem(QStringList{name, label});
-            item->setIcon(0, codeIcon(&symbols, kind, false));
+            if (!icons.contains(kind)) icons.insert(kind, codeIcon(&symbols, kind, false));
+            item->setIcon(0, icons.value(kind));
             item->setToolTip(0, definition.value("detail").toString());
             if (parent) parent->addChild(item); else symbols.addTopLevelItem(item);
             item->setData(0, Qt::UserRole, position.value("line").toInt(-1));

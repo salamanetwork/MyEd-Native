@@ -1,4 +1,6 @@
 #include "window.hpp"
+#include <QCryptographicHash>
+#include <chrono>
 
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -257,57 +259,63 @@ void Window::closeEvent(QCloseEvent *event) {
     }
 
 void Window::indexWorkspace() {
-        const auto *doc = current();
-        const auto root = !activeRoot.isEmpty() ? activeRoot
-            : doc && !doc->path.isEmpty() ? QFileInfo(doc->path).absolutePath() : QString();
-        if (root == indexRoot) return;
-        indexRoot = root;
-        indexTimer.stop();
-        projectSymbols.clear();
-        indexFiles.reset();
-        indexedFiles = 0;
-        // Avoid implicitly scanning an entire volume or home directory.
-        if (root.isEmpty() || QDir(root).isRoot() || QDir(root) == QDir::home()) return;
-        indexFiles = std::make_unique<QDirIterator>(root,
-            QStringList{"*.py", "*.pyi", "*.c", "*.cc", "*.cpp", "*.cxx", "*.h", "*.hpp", "*.hh", "*.hxx"},
-            QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
-        indexTimer.start(0);
-    }
+    const auto *doc = current();
+    const auto root = !activeRoot.isEmpty() ? activeRoot
+        : doc && !doc->path.isEmpty() ? QFileInfo(doc->path).absolutePath() : QString();
+    if (root == indexRoot) return;
+    indexRoot = root;
+    if (indexCancel) indexCancel->store(true);
+    runningIndexRoot.clear();
+    projectSymbols.clear();
+    indexTimer.start(120);
+    scanWorkspace();
+}
+
+void Window::cancelProjectIndex() {
+    indexRoot.clear();
+    if (indexCancel) indexCancel->store(true);
+    statusBar()->showMessage(tr("Canceling project indexing…"), 3000);
+}
 
 void Window::scanWorkspace() {
-        if (!indexFiles) return;
-        QElapsedTimer time;
-        time.start();
-        while (time.elapsed() < 10 && indexedFiles < 2200 && indexFiles->hasNext()) {
-            const auto path = indexFiles->next();
-            ++indexedFiles;
-            const auto relative = QDir(indexRoot).relativeFilePath(path).split('/');
-            if (relative.contains("build") || relative.contains(".venv") || relative.contains("venv") ||
-                relative.contains("node_modules") || relative.contains("vendor")) continue;
-            QFile file(path);
-            if (file.size() > 256 * 1024 || !file.open(QIODevice::ReadOnly)) continue;
-            const auto text = QString::fromUtf8(file.readAll());
-            const bool python = path.endsWith(".py", Qt::CaseInsensitive) || path.endsWith(".pyi", Qt::CaseInsensitive);
-            static const QRegularExpression py(R"(^[ 	]*(?:(?:async )?def|class)\s+([A-Za-z_]\w*))",
-                QRegularExpression::MultilineOption);
-            static const QRegularExpression cpp(R"(\b(?:class|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?=[:{;]))");
-            auto names = (python ? py : cpp).globalMatch(text);
-            auto &symbolsForLanguage = projectSymbols[python ? "Python" : "C/C++"];
-            while (names.hasNext() && symbolsForLanguage.size() < 6000)
-                symbolsForLanguage.insert(names.next().captured(1));
-            if (python && symbolsForLanguage.size() < 6000) symbolsForLanguage.insert(QFileInfo(path).baseName());
+    if (indexJob.valid()) {
+        if (indexJob.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+            statusBar()->showMessage(tr("Indexing project in background · %1 files").arg(indexProgress->load()));
+            return;
         }
-        if (indexedFiles >= 2200 || !indexFiles->hasNext()) { indexTimer.stop(); indexFiles.reset(); }
+        try {
+            auto result = indexJob.get();
+            if (!result.canceled && runningIndexRoot == indexRoot) {
+                projectSymbols = std::move(result.words);
+                statusBar()->showMessage(result.error.isEmpty()
+                    ? tr("Project indexed · %1 files").arg(result.files)
+                    : tr("Project indexed; cache could not be saved: %1").arg(result.error), 5000);
+            }
+        } catch (const std::exception &error) {
+            statusBar()->showMessage(tr("Indexing failed: %1").arg(QString::fromUtf8(error.what())), 5000);
+        }
+        if (runningIndexRoot == indexRoot) { indexTimer.stop(); return; }
     }
-
-bool Window::writeDefinition(const QString &path, const QJsonObject &definition) {
-        QSaveFile out(path);
-        const auto data = QJsonDocument(definition).toJson();
-        if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit())
-            return true;
-        problem(out.errorString());
-        return false;
+    if (indexRoot.isEmpty() || QDir(indexRoot).isRoot() || QDir(indexRoot) == QDir::home()) {
+        indexTimer.stop();
+        return;
     }
+    QHash<QString, QString> languages;
+    for (const auto &ext : QStringList{"c","cpp","cc","cxx","h","hpp","hxx","py","pyi","pl","pm","php","phtml","md","json","xml"})
+        languages.insert(ext, Document::detect("file." + ext));
+    for (const auto &definition : additionalBuiltInSyntax())
+        for (const auto &ext : definition.extensions) languages.insert(ext, definition.name);
+    for (const auto &definition : syntaxDefinitions())
+        for (const auto &ext : definition.extensions) languages.insert(ext, definition.name);
+    const auto excluded = QSettings().value("index/excludedFolders",
+        QStringList{".git", ".svn", "node_modules", ".venv", "venv", "build", "dist", "target"}).toStringList();
+    const auto digest = QCryptographicHash::hash(indexRoot.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/project-index/" + digest + ".json";
+    runningIndexRoot = indexRoot;
+    indexCancel = std::make_shared<std::atomic_bool>(false);
+    indexProgress = std::make_shared<std::atomic_int>(0);
+    indexJob = std::async(std::launch::async, buildProjectIndex, indexRoot, cache, languages, excluded, indexCancel, indexProgress);
+}
 
 void Window::createProject() {
         const auto root = QFileDialog::getExistingDirectory(this, tr("Project root"), activeRoot);

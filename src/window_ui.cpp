@@ -112,6 +112,51 @@ Window::Window() : outline(this) {
         setCentralWidget(editorWorkspace);
         tabs.setTabsClosable(true);
         tabs.setMovable(true);
+        tabs.tabBar()->installEventFilter(this);
+        tabs.tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(tabs.tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint &point) {
+            const int index = tabs.tabBar()->tabAt(point);
+            if (index < 0) return;
+            const QPointer<Document> target = static_cast<Document *>(tabs.widget(index));
+            QMenu menu(this);
+            auto *pin = menu.addAction(tr("Pin Tab"));
+            pin->setCheckable(true);
+            pin->setChecked(target->property("myedPinnedTab").toBool());
+            connect(pin, &QAction::triggered, &menu, [this, target](bool on) {
+                if (!target) return;
+                target->setProperty("myedPinnedTab", on);
+                label(target);
+            });
+            const auto move = [&](const QString &name, int delta) {
+                menu.addAction(name, &menu, [this, target, delta] {
+                    const int position = tabs.indexOf(target);
+                    if (position < 0) return;
+                    tabs.tabBar()->moveTab(position, qBound(0, position + delta, tabs.count() - 1));
+                });
+            };
+            move(tr("Move Tab Left"), -1);
+            move(tr("Move Tab Right"), 1);
+            menu.addAction(tr("Close Tab"), &menu, [this, target] { closeTab(tabs.indexOf(target)); });
+            const auto closeSide = [&](const QString &name, int side) {
+                menu.addAction(name, &menu, [this, target, side] {
+                    const int position = tabs.indexOf(target);
+                    if (position < 0) return;
+                    QList<Document *> selected;
+                    for (int i = tabs.count() - 1; i >= 0; --i) {
+                        auto *doc = static_cast<Document *>(tabs.widget(i));
+                        if (doc->property("myedPinnedTab").toBool()) continue;
+                        if ((side < 0 && i < position) || (side > 0 && i > position) || side == 0)
+                            selected.append(doc);
+                    }
+                    if (!confirmDocuments(selected)) return;
+                    for (auto *doc : selected) closeTab(tabs.indexOf(doc), false);
+                });
+            };
+            closeSide(tr("Close Tabs to Left"), -1);
+            closeSide(tr("Close Tabs to Right"), 1);
+            closeSide(tr("Close All Unpinned Tabs"), 0);
+            menu.exec(tabs.tabBar()->mapToGlobal(point));
+        });
         connect(&tabs, &QTabWidget::tabCloseRequested, this, [this](int index) { closeTab(index); });
         connect(&tabs, &QTabWidget::currentChanged, this, [this] {
             scheduleLanguageServer();
@@ -167,7 +212,12 @@ Window::Window() : outline(this) {
         auto *symbolsDock = dock(tr("Code Explorer"), symbolsPanel, Qt::LeftDockWidgetArea);
         symbolsDock->setObjectName("CodeExplorer");
         connect(&symbols, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) { navigateSymbol(item); });
-        outline.symbols = [this](const QJsonArray &result) { symbols.clear(); addSymbols(result); filterSymbols(); };
+        outline.symbols = [this](const QJsonArray &result) {
+            if (!current()) return;
+            current()->symbolRevision = current()->source->document()->revision();
+            current()->cachedSymbols = result;
+            renderSymbols(result);
+        };
         problems.setHeaderLabels({tr("Severity"), tr("Line"), tr("Message")});
         auto *problemsDock = dock(tr("Problems"), &problems, Qt::BottomDockWidgetArea);
         problemsDock->setObjectName("Problems");
@@ -290,6 +340,12 @@ Window::Window() : outline(this) {
             const auto path = QFileDialog::getExistingDirectory(this, tr("Open Folder"));
             if (!path.isEmpty()) { standaloneFolder = path; updateContext(); folderDock->show(); }
         });
+        work->addAction(tr("Reindex Project in Background"), this, [this] {
+            indexRoot.clear();
+            if (indexCancel) indexCancel->store(true);
+            indexWorkspace();
+        });
+        work->addAction(tr("Cancel Project Indexing"), this, [this] { cancelProjectIndex(); });
         closeFolderAction = work->addAction(tr("Close Folder"), this, [this] { closeFolder(); });
         work->addSeparator();
         work->addAction(tr("Create Workspace…"), this, [this] { saveWorkspace(true); });
@@ -533,6 +589,24 @@ Window::Window() : outline(this) {
         hoverPanels->setCheckable(true);
         hoverPanels->setChecked(QSettings().value("panels/hover", true).toBool());
         connect(hoverPanels, &QAction::toggled, this, [](bool on) { QSettings().setValue("panels/hover", on); });
+        dockMenu->addAction(tr("Auto Hide Delay…"), this, [this] {
+            bool accepted = false;
+            const int delay = QInputDialog::getInt(this, tr("Auto Hide Delay"), tr("Milliseconds before hiding"),
+                QSettings().value("panels/hideDelay", 360).toInt(), 90, 3000, 30, &accepted);
+            if (accepted) QSettings().setValue("panels/hideDelay", delay);
+        });
+        auto *lockLayout = dockMenu->addAction(tr("Lock Panel Layout"));
+        lockLayout->setCheckable(true);
+        const auto lockPanels = [this](bool locked) {
+            for (auto *panel : findChildren<QDockWidget *>()) {
+                panel->setFeatures(locked ? QDockWidget::DockWidgetClosable :
+                    QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+            }
+            QSettings().setValue("panels/layoutLocked", locked);
+        };
+        lockLayout->setChecked(QSettings().value("panels/layoutLocked", false).toBool());
+        lockPanels(lockLayout->isChecked());
+        connect(lockLayout, &QAction::toggled, this, lockPanels);
         dockMenu->addAction(tr("Reset Panels"), this, [this, dockPanels] {
             for (auto *panel : dockPanels)
                 if (auto *reset = panel->findChild<QAction *>("MyEdResetPanel")) reset->trigger();
@@ -1170,8 +1244,8 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
             timer->stop();
             return;
         }
-        if (tab->underMouse() || panel->underMouse()) *leaveTicks = 0;
-        else if (++*leaveTicks >= 4) stopPreview();
+        if (tab->underMouse() || panel->rect().contains(panel->mapFromGlobal(QCursor::pos()))) *leaveTicks = 0;
+        else if (++*leaveTicks * 90 >= qBound(90, QSettings().value("panels/hideDelay", 360).toInt(), 3000)) stopPreview();
     });
     tab->entered = [panel, state, showPanel, timer, leaveTicks] {
         if (!QSettings().value("panels/hover", true).toBool() || panel->isFloating() || panel->isVisible() ||
@@ -1181,6 +1255,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         if (panel->isVisible()) { *leaveTicks = 0; timer->start(); }
     };
     connect(tab, &QToolButton::clicked, panel, [panel, tab, state, timer, showPanel, content] {
+        if (timer->isActive() && state->automatic) return;
         if (timer->isActive()) {
             timer->stop();
             state->previous.clear();
@@ -1289,6 +1364,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         layout->insertWidget(index, source);
     };
     tab->tearOff = [panel, state, timer, updatePin, movePanel] {
+        if (QSettings().value("panels/layoutLocked", false).toBool()) return;
         timer->stop();
         state->previous.clear();
         state->automatic = false;
@@ -1305,6 +1381,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
             [target, edges](const QPoint &point) { edges->popup(target->mapToGlobal(point)); });
     }
     connect(floating, &QToolButton::clicked, panel, [panel, state, timer, updatePin, showPanel, movePanel] {
+        if (QSettings().value("panels/layoutLocked", false).toBool()) return;
         const bool wasFloating = panel->isFloating();
         timer->stop();
         state->previous.clear();

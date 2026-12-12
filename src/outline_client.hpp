@@ -125,6 +125,8 @@ public:
         ready = false;
         currentUri.clear();
         openUri.clear();
+        symbolCache.clear();
+        symbolSources.clear();
         openSources.clear();
         openVersions.clear();
     }
@@ -262,6 +264,8 @@ private:
     int syncedRevision = -1;
     QHash<QString, QString> openSources;
     QHash<QString, int> openVersions;
+    QHash<QString, QJsonArray> symbolCache;
+    QHash<QString, QString> symbolSources;
     void synchronize(bool withSymbols = true) {
         openUri = currentUri;
         if (!openUri.isEmpty()) {
@@ -278,6 +282,10 @@ private:
         }
         syncedRevision = revision;
         if (openUri.isEmpty() || !withSymbols) return;
+        if (symbolCache.contains(openUri) && symbolSources.value(openUri) == source) {
+            symbols(symbolCache.value(openUri));
+            return;
+        }
         for (const auto id : requestRevision.keys()) send("$/cancelRequest", {{"id", id}});
         requestRevision.clear();
         requestRevision.insert(++requestId, revision);
@@ -376,7 +384,12 @@ private:
             } else definition(result);
         } else if (requestRevision.contains(id.toInt()) && requestRevision.take(id.toInt()) == revision) {
             if (response.contains("error")) status(tr("The language server could not return document symbols."));
-            else symbols(response.value("result").toArray());
+            else {
+                const auto entries = response.value("result").toArray();
+                symbolCache.insert(currentUri, entries);
+                symbolSources.insert(currentUri, source);
+                symbols(entries);
+            }
         }
     }
 };
