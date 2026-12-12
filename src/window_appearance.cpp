@@ -54,6 +54,14 @@ void Window::applyAppearance() {
             palette.setColor(QPalette::Highlight, QColor("#365887"));
             palette.setColor(QPalette::PlaceholderText, QColor("#a0a0a0"));
         }
+        if (settings.value("preferences/highContrast", false).toBool()) {
+            const auto base = settings.value("preferences/contrastBase", QColor(Qt::black)).value<QColor>();
+            const auto text = settings.value("preferences/contrastText", QColor(Qt::white)).value<QColor>();
+            for (auto role : {QPalette::Window, QPalette::Base, QPalette::AlternateBase, QPalette::Button, QPalette::ToolTipBase}) palette.setColor(role, base);
+            for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText, QPalette::PlaceholderText}) palette.setColor(role, text);
+            palette.setColor(QPalette::Highlight, text); palette.setColor(QPalette::HighlightedText, base);
+        }
+        qApp->setCursorFlashTime(qBound(0, settings.value("editor/caretBlink", 1000).toInt(), 3000));
         palette.setColor(QPalette::ToolTipBase, palette.color(QPalette::Window));
         palette.setColor(QPalette::Disabled, QPalette::Text,
                          QColor(theme == "Dark" ? "#a0a0a0" : "#616161"));
@@ -82,6 +90,7 @@ void Window::applyAppearance() {
             auto *editor = static_cast<Document *>(tabs.widget(tab))->source;
             editor->applyFont(codeFont());
             editor->refreshSyntax();
+            static_cast<Document *>(tabs.widget(tab))->syncViewFonts();
         }
     }
 

@@ -28,7 +28,7 @@
 
 void Window::restoreLayout() {
         QSettings settings;
-        restoreGeometry(settings.value("geometry").toByteArray());
+        restoreGeometry(settings.value(displayProfileKey(), settings.value("geometry")).toByteArray());
         if (!restoreState(settings.value("dockStateFlexibleRails").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
@@ -61,7 +61,7 @@ void Window::restoreSession(bool manual) {
         };
         QVariantMap editorState;
         for (const auto &key : {QStringLiteral("files"), QStringLiteral("editorSplits"), QStringLiteral("editorPositions"),
-                                QStringLiteral("pinnedTabs"), QStringLiteral("pinnedSplitFile"), QStringLiteral("activeTab")})
+                                QStringLiteral("pinnedTabs"), QStringLiteral("tabGroups"), QStringLiteral("pinnedSplitFile"), QStringLiteral("activeTab")})
             editorState.insert(key, editorSetting(key));
         restoreEditors(editorState);
         if (!manual) recoverDocuments();
@@ -77,6 +77,9 @@ void Window::restoreEditors(const QVariantMap &state) {
         for (int i = 0; i < tabs.count(); ++i) {
             auto *doc = static_cast<Document *>(tabs.widget(i));
             documents.insert(doc->path, doc);
+            const auto group = state.value("tabGroups").toMap().value(doc->path).toMap();
+            doc->setProperty("tabGroup", group.value("name")); doc->setProperty("tabGroupColor", group.value("color"));
+            label(doc);
             if (pinnedTabs.contains(doc->path)) {
                 doc->setProperty("myedPinnedTab", true);
                 label(doc);
@@ -212,6 +215,7 @@ QVariantMap Window::captureEditors() const {
         QStringList savedPaths, pinnedTabs;
         QVariantMap splits;
         QVariantMap positions;
+        QVariantMap groups;
         int selected = 0;
         for (int i = 0; i < tabs.count(); ++i) {
             const auto *doc = static_cast<Document *>(tabs.widget(i));
@@ -220,20 +224,24 @@ QVariantMap Window::captureEditors() const {
             savedPaths.append(doc->path);
             if (doc->property("myedPinnedTab").toBool()) pinnedTabs.append(doc->path);
             positions.insert(doc->path, doc->source->textCursor().position());
+            groups.insert(doc->path, QVariantMap{{"name", doc->property("tabGroup")}, {"color", doc->property("tabGroupColor")}});
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
         }
         return {{"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
-            {"pinnedTabs", pinnedTabs}, {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()},
+            {"tabGroups", groups}, {"pinnedTabs", pinnedTabs}, {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()},
             {"activeTab", selected}};
 }
 
 void Window::closeEvent(QCloseEvent *event) {
+        if (presentationMode) togglePresentation(false);
+        if (editorMaximized) toggleFocusEditor(false);
         QList<Document *> documents;
         for (int i = 0; i < tabs.count(); ++i) documents.append(static_cast<Document *>(tabs.widget(i)));
         if (!confirmDocuments(documents)) { event->ignore(); return; }
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
+        settings.setValue(displayProfileKey(), saveGeometry());
         settings.setValue("dockStateFlexibleRails", saveState(1));
 
         const auto editors = captureEditors();
@@ -253,7 +261,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("activeProjectRow", projectsView.currentRow());
         }
         console.stop();
-        outline.stop();
+        outline.stopAll();
         terminal.closeAll();
         event->accept();
     }
@@ -307,14 +315,14 @@ void Window::scanWorkspace() {
         for (const auto &ext : definition.extensions) languages.insert(ext, definition.name);
     for (const auto &definition : syntaxDefinitions())
         for (const auto &ext : definition.extensions) languages.insert(ext, definition.name);
-    const auto excluded = QSettings().value("index/excludedFolders",
-        QStringList{".git", ".svn", "node_modules", ".venv", "venv", "build", "dist", "target"}).toStringList();
+    const auto excluded = sharedProjectExclusions();
     const auto digest = QCryptographicHash::hash(indexRoot.toUtf8(), QCryptographicHash::Sha256).toHex();
     const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/project-index/" + digest + ".json";
     runningIndexRoot = indexRoot;
     indexCancel = std::make_shared<std::atomic_bool>(false);
     indexProgress = std::make_shared<std::atomic_int>(0);
-    indexJob = std::async(std::launch::async, buildProjectIndex, indexRoot, cache, languages, excluded, indexCancel, indexProgress);
+    indexJob = std::async(std::launch::async, buildProjectIndex, indexRoot, cache, languages, excluded, QSettings().value("project/respectGitignore", true).toBool(),
+        QSettings().value("project/revealExcluded", false).toBool(), indexCancel, indexProgress);
 }
 
 void Window::createProject() {

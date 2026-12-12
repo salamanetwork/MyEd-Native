@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDir>
+#include "project_files.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
@@ -23,7 +24,7 @@ struct ProjectIndexResult {
 };
 
 inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &cachePath,
-    const QHash<QString, QString> &languages, const QStringList &excluded,
+    const QHash<QString, QString> &languages, const QStringList &excluded, bool honorGit, bool reveal,
     const std::shared_ptr<std::atomic_bool> &cancel, const std::shared_ptr<std::atomic_int> &progress) {
     ProjectIndexResult result;
     QJsonObject old;
@@ -35,16 +36,10 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
     QJsonObject next;
     QStringList pending{root};
     const QRegularExpression identifier(QStringLiteral("[\\p{L}_][\\p{L}\\p{N}_]{1,127}"));
-    while (!pending.isEmpty() && !cancel->load()) {
-        const QDir folder(pending.takeLast());
-        const auto entries = folder.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot |
-                                                   QDir::NoSymLinks | QDir::Readable, QDir::Name);
-        for (const auto &info : entries) {
+    const auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel);
+    for (const auto &filename : paths) {
             if (cancel->load()) break;
-            if (info.isDir()) {
-                if (!QDir::match(excluded, info.fileName())) pending.append(info.absoluteFilePath());
-                continue;
-            }
+            const QFileInfo info(filename);
             const auto path = info.absoluteFilePath();
             const auto language = info.fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0
                 ? QStringLiteral("CMake") : languages.value(info.suffix().toLower());
@@ -78,7 +73,6 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
                 collection.insert(word.toString());
             }
             progress->store(++result.files);
-        }
     }
     result.canceled = cancel->load();
     if (!result.canceled) {

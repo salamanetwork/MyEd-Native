@@ -1,0 +1,85 @@
+#pragma once
+#include "outline_client.hpp"
+#include <QPointer>
+
+struct ServerPreset { QString key, command; };
+inline QMap<QString, ServerPreset> languageServerPresets() {
+    return {{"C/C++", {"clangd", "clangd --background-index"}},
+        {"Python", {"pylsp", "pylsp"}}, {"PHP", {"intelephense", "intelephense --stdio"}},
+        {"Perl", {"perlnavigator", "perlnavigator --stdio"}},
+        {"HTML", {"html", "vscode-html-language-server --stdio"}},
+        {"CSS", {"css", "vscode-css-language-server --stdio"}},
+        {"SCSS", {"css", "vscode-css-language-server --stdio"}},
+        {"Less", {"css", "vscode-css-language-server --stdio"}},
+        {"JavaScript", {"typescript", "typescript-language-server --stdio"}},
+        {"TypeScript", {"typescript", "typescript-language-server --stdio"}},
+        {"JSON", {"json", "vscode-json-language-server --stdio"}},
+        {"Rust", {"rust", "rust-analyzer"}}, {"Go", {"go", "gopls"}},
+        {"Java", {"java", "jdtls"}}, {"Ruby", {"ruby", "ruby-lsp"}},
+        {"Lua", {"lua", "lua-language-server"}}, {"Bash", {"bash", "bash-language-server start"}},
+        {"YAML", {"yaml", "yaml-language-server --stdio"}}, {"XML", {"xml", ""}}};
+}
+
+// One independent LSP transport per server profile and project root. Switching
+// the active document never terminates another transport or discards its cache.
+class LanguageServers : public QObject {
+public:
+    explicit LanguageServers(QObject *parent) : QObject(parent) {}
+    ~LanguageServers() override { stopAll(); }
+    QString selectedKey, selectedRoot;
+    bool select(const QString &key, const QString &root) {
+        selectedKey = key; selectedRoot = root;
+        active = sessions.value(key + '\n' + root);
+        return active && active->running();
+    }
+    void start(const QString &program, const QStringList &args, const QString &root) {
+        const auto identity = selectedKey + '\n' + root;
+        auto *client = sessions.value(identity);
+        if (!client) {
+            client = new OutlineClient(this); sessions.insert(identity, client);
+            const auto live = [this, client] { return active == client; };
+            client->symbols = [this, live](const QJsonArray &v) { if (live()) symbols(v); };
+            client->diagnostics = [this, live](const QJsonArray &v) { if (live()) diagnostics(v); };
+            client->references = [this, live](const QJsonArray &v) { if (live()) references(v); };
+            client->rename = [this, live](const QJsonObject &v) { if (live()) rename(v); };
+            client->definition = [this, live](const QJsonValue &v) { if (live()) definition(v); };
+            client->hover = [this, live](quint64 id, const QJsonValue &v) { if (live()) hover(id, v); };
+            client->completions = [this, live](quint64 id, const QJsonValue &v) { if (live()) completions(id, v); };
+            client->signature = [this, live](quint64 id, const QJsonObject &v) { if (live()) signature(id, v); };
+            client->status = [this, identity](const QString &v) { status(identity.section('\n', 0, 0) + ": " + v); };
+        }
+        active = client;
+        const auto command = program + '\n' + args.join('\n');
+        if (!client->running() || commands.value(identity) != command) {
+            commands.insert(identity, command); client->start(program, args, root);
+        }
+    }
+    void stop() { if (active) active->stop(); }
+    void stopAll() { for (auto *client : sessions) client->stop(); }
+    bool running() const { return active && active->running(); }
+    qint64 activeProcessId() const { return active ? active->processId() : 0; }
+    int runningCount() const { int n = 0; for (auto *client : sessions) n += client->running(); return n; }
+    QStringList descriptions() const {
+        QStringList result;
+        for (auto i = sessions.cbegin(); i != sessions.cend(); ++i)
+            result.append(i.key().section('\n', 0, 0) + " · " + (i.value()->running() ? "Running" : "Stopped") + " · " + i.key().section('\n', 1));
+        result.sort(); return result;
+    }
+    void update(const QString &file, const QString &kind, const QString &text) { if (active) active->update(file, kind, text); }
+    bool goToDefinition(int line, int column, bool declaration = false, bool fallback = false) { return active && active->goToDefinition(line, column, declaration, fallback); }
+    bool requestReferences(int line, int column) { return active && active->requestReferences(line, column); }
+    bool requestRename(int line, int column, const QString &name) { return active && active->requestRename(line, column, name); }
+    bool requestHover(int line, int column, quint64 id) { return active && active->requestHover(line, column, id); }
+    bool requestCompletions(int line, int column, quint64 id) { return active && active->requestCompletions(line, column, id); }
+    bool requestSignature(int line, int column, quint64 id) { return active && active->requestSignature(line, column, id); }
+    std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {}, diagnostics = [](const QJsonArray &) {}, references = [](const QJsonArray &) {};
+    std::function<void(const QJsonObject &)> rename = [](const QJsonObject &) {};
+    std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};
+    std::function<void(quint64, const QJsonValue &)> hover = [](quint64, const QJsonValue &) {}, completions = [](quint64, const QJsonValue &) {};
+    std::function<void(quint64, const QJsonObject &)> signature = [](quint64, const QJsonObject &) {};
+    std::function<void(const QString &)> status = [](const QString &) {};
+private:
+    QHash<QString, OutlineClient *> sessions;
+    QHash<QString, QString> commands;
+    QPointer<OutlineClient> active;
+};

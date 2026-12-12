@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.3.8 LANGUAGES CXX)
+project(MyEdNative VERSION 0.3.9 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
@@ -9,7 +9,11 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/lsp_tests.cpp
   src/smoke_tests.cpp
+  src/window_layout_tools.cpp
+  src/window_project_tools.cpp
+  src/window_file_management.cpp
   src/window_content_tools.cpp
   src/window_data_tools.cpp
   src/window_file_tools.cpp
@@ -42,4 +46,4 @@ qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTE
 install(SCRIPT ${deployment})
 enable_testing()
 add_test(NAME native_smoke COMMAND MyEd --smoke)
-set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
+set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)

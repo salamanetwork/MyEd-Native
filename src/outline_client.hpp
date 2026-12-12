@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QSet>
+#include <QRegularExpression>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -44,6 +45,10 @@ inline QStringList languageServerPaths() {
                                    "msys64/ucrt64/bin", "msys64/mingw64/bin", "msys64/clang64/bin"})
             paths.append(directory.filePath(suffix));
     }
+#endif
+    for (const auto &suffix : {"/.local/bin", "/.cargo/bin", "/go/bin"}) paths.append(QDir::homePath() + suffix);
+#ifdef Q_OS_WIN
+    paths.append(qEnvironmentVariable("APPDATA") + "/npm");
 #endif
     for (auto &path : paths) {
         path = path.trimmed();
@@ -106,7 +111,25 @@ public:
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PATH", languageServerPaths().join(QDir::listSeparator()));
         process.setProcessEnvironment(environment);
-        process.start(program, arguments);
+        QString executable = program;
+        QStringList actualArguments = arguments;
+#ifdef Q_OS_WIN
+        if (program.endsWith(".cmd", Qt::CaseInsensitive) || program.endsWith(".bat", Qt::CaseInsensitive)) {
+            QFile shim(program);
+            if (shim.open(QIODevice::ReadOnly) && shim.size() < 65536) {
+                const auto content = QString::fromLocal8Bit(shim.readAll());
+                auto matches = QRegularExpression(R"npm("%dp0%[\\/]([^"\r\n]+)")npm", QRegularExpression::CaseInsensitiveOption).globalMatch(content);
+                while (matches.hasNext()) {
+                    const auto script = QDir(QFileInfo(program).absolutePath()).filePath(matches.next().captured(1));
+                    if (!QFileInfo(script).isFile() || script.endsWith("node.exe", Qt::CaseInsensitive)) continue;
+                    auto node = QFileInfo(program).dir().filePath("node.exe");
+                    if (!QFileInfo(node).isFile()) node = QStandardPaths::findExecutable("node", languageServerPaths());
+                    if (!node.isEmpty()) { executable = node; actualArguments.prepend(QDir::toNativeSeparators(script)); break; }
+                }
+            }
+        }
+#endif
+        process.start(executable, actualArguments);
     }
     void stop() {
         stopping = true;
@@ -130,6 +153,7 @@ public:
         openSources.clear();
         openVersions.clear();
     }
+    qint64 processId() const { return process.processId(); }
     bool running() const { return process.state() != QProcess::NotRunning; }
     void update(const QString &file, const QString &kind, const QString &text) {
         const auto uri = file.isEmpty() ? QString() : QUrl::fromLocalFile(file).toString(QUrl::FullyEncoded);
@@ -323,7 +347,12 @@ private:
             if (method == "workspace/configuration") {
                 QJsonArray config;
                 const auto items = response.value("params").toObject().value("items").toArray();
-                for (qsizetype i = 0; i < items.size(); ++i) config.append(QJsonValue::Null);
+                for (const auto &item : items) {
+                    const auto section = item.toObject().value("section").toString();
+                    const auto configured = QSettings().value("lsp/configuration/" + section);
+                    const bool web = section.startsWith("html") || section.startsWith("css") || section.startsWith("javascript") || section.startsWith("typescript");
+                    config.append(configured.isValid() ? QJsonValue::fromVariant(configured) : web ? QJsonValue(QJsonObject{}) : QJsonValue(QJsonValue::Null));
+                }
                 reply.insert("result", config);
             } else if (method == "workspace/workspaceFolders") {
                 reply.insert("result", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},

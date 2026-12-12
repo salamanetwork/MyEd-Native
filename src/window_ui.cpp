@@ -452,6 +452,7 @@ Window::Window() : outline(this) {
         outline.references = [this](const QJsonArray &locations) { showReferences(locations); };
         addEditorMenus(file, edit, view, development, tools);
         addEditingTools(file, edit, view);
+        addLayoutTools(file, view);
         addTextOperations(edit);
         auto *help = menuBar()->addMenu(tr("&Help"));
         help->addAction(tr("Project website"), this, [] {
@@ -952,7 +953,12 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             if (QFileInfo(path).isFile()) openFile(path);
             else statusBar()->showMessage(tr("No language server log has been created yet."), 4000);
         });
-        lsp->addAction(tr("Restart language server"), this, [this] { startLanguageServer(); });
+        lsp->addAction(tr("Restart language server"), this, [this] { outline.stop(); startLanguageServer(); });
+        lsp->addAction(tr("Running Language Servers…"), this, [this] {
+            QMessageBox::information(this, tr("Language Servers"), outline.descriptions().isEmpty()
+                ? tr("No language servers have started yet.") : outline.descriptions().join('\n'));
+        });
+        lsp->addAction(tr("Stop All Language Servers"), this, [this] { outline.stopAll(); });
         lsp->addAction(tr("Signature Help"), QKeySequence("Ctrl+Shift+Space"), this, [this] { requestSignature(true); });
         view->addAction(tr("Full Screen"), QKeySequence("F11"), this, [this] {
             if (isFullScreen()) showNormal(); else showFullScreen();
@@ -968,6 +974,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         });
         auto *tools = menuBar()->addMenu(tr("&Tools"));
         addContentTools(file, edit, tools);
+        addProjectTools(file, tools);
         auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
         connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
             syntax->clear();

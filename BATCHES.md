@@ -57,7 +57,7 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 49. Save As with encoding
 50. Read-only archive browsing
 
-## 51–75: queued
+## 51–75: implemented locally in 0.3.9; validation in progress
 51. Modified project files
 52. Import dependency tree
 53. Broken Markdown links

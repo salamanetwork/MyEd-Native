@@ -116,12 +116,15 @@ public:
             if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
         });
         highlighter = new Syntax(document());
+        initialized = true;
+        setReadingMode(QSettings().value("editor/readingMode", false).toBool());
         updateGutter();
         markLine();
     }
 
     ~Editor() override { completion.popup()->removeEventFilter(this); }
 
+    void copyHistoryFrom(const Editor &other) { history.copyFrom(other.history); }
     void undo() { replay(false); }
     void redo() { replay(true); }
     bool hasUndo() const { return history.canUndo(); }
@@ -279,6 +282,14 @@ public:
         updateGutter();
     }
 
+    void setReadingMode(bool enabled) {
+        if (readingMode != enabled) {
+            if (enabled) { previousWrap = lineWrapMode(); setLineWrapMode(QPlainTextEdit::WidgetWidth); }
+            else setLineWrapMode(previousWrap);
+            readingMode = enabled;
+        }
+        updateGutter();
+    }
     void applyIndentSettings() {
         history.setLimit(QSettings().value("editor/historyLimit", 20).toInt());
         QSettings settings;
@@ -287,6 +298,11 @@ public:
         autoIndent = settings.value("editor/autoIndent", true).toBool();
         blankDedent = settings.value("editor/pythonBlankDedent", true).toBool();
         setTabStopDistance(fontMetrics().horizontalAdvance(' ') * indentWidth);
+        setCursorWidth(qBound(1, settings.value("editor/caretWidth", 1).toInt(), 8));
+        caretSpotlight = settings.value("editor/caretSpotlight", false).toBool();
+        readingColumns = qBound(40, settings.value("editor/readingColumns", 90).toInt(), 160);
+        // The constructor calls this before the gutter has been constructed.
+        if (initialized) setReadingMode(settings.value("editor/readingMode", false).toBool());
     }
 
     void convertIndentation(bool spaces) {
@@ -404,7 +420,12 @@ public:
         minimap.setVisible(visible);
         updateGutter();
     }
-    void refreshSyntax() { highlighter->rehighlight(); markLine(); }
+    void refreshSyntax() {
+        const bool contrast = QSettings().value("preferences/highContrast", false).toBool();
+        highlighter->setDocument(contrast ? nullptr : document());
+        if (!contrast) highlighter->rehighlight();
+        markLine();
+    }
 
     int zoom = 0;
 
@@ -414,6 +435,15 @@ protected:
         updateGutter();
     }
 
+    void paintEvent(QPaintEvent *event) override {
+        QPlainTextEdit::paintEvent(event);
+        if (caretSpotlight && hasFocus()) {
+            QPainter painter(viewport()); painter.setRenderHint(QPainter::Antialiasing);
+            auto color = palette().color(QPalette::Highlight); color.setAlpha(90);
+            painter.setBrush(color); painter.setPen(Qt::NoPen);
+            painter.drawEllipse(cursorRect().center(), 18, 18);
+        }
+    }
     void wheelEvent(QWheelEvent *event) override {
         if (event->modifiers().testFlag(Qt::ControlModifier) && event->angleDelta().y()) {
             adjustZoom(event->angleDelta().y() > 0 ? 1 : -1);
@@ -740,6 +770,9 @@ private:
     QTimer completionTimer;
     int indentWidth = 4;
     bool useSpaces = true, autoIndent = true, blankDedent = true;
+    bool initialized = false, readingMode = false, caretSpotlight = false;
+    int readingColumns = 90;
+    QPlainTextEdit::LineWrapMode previousWrap = QPlainTextEdit::NoWrap;
     QString editorLanguage;
 
     static QString leadingIndent(const QString &line) {
@@ -996,10 +1029,11 @@ private:
     void updateGutter() {
         const auto width = 14 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
         const int mapWidth = minimap.isHidden() ? 0 : 86;
-        if (viewportMargins().left() != width || viewportMargins().right() != mapWidth)
-            setViewportMargins(width, 0, mapWidth, 0);
+        const int padding = readingMode ? qMax(0, (contentsRect().width() - int(width) - mapWidth - fontMetrics().horizontalAdvance('M') * readingColumns) / 2) : 0;
+        if (viewportMargins().left() != width + padding || viewportMargins().right() != mapWidth + padding)
+            setViewportMargins(width + padding, 0, mapWidth + padding, 0);
         const auto area = contentsRect();
-        gutter.setGeometry(area.left(), area.top(), width, area.height());
+        gutter.setGeometry(area.left() + padding, area.top(), width, area.height());
         if (mapWidth) {
             minimap.setGeometry(viewport()->geometry().right() + 1, area.top(), mapWidth, viewport()->height());
             minimap.update();

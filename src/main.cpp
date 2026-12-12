@@ -2,6 +2,8 @@
 #include "version.hpp"
 #include <QIcon>
 
+int runMockLanguageServer(const QString &name);
+
 int runSmokeTests(QApplication &app, Window &window);
 
 int main(int argc, char **argv) {
@@ -11,6 +13,8 @@ int main(int argc, char **argv) {
     app.setWindowIcon(QIcon(QStringLiteral(":/packaging/myed.ico")));
     app.setOrganizationName(QStringLiteral("MyEd"));
     QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() + "/fonts/FiraCode-Medium.ttf");
+    const int mock = app.arguments().indexOf("--mock-lsp");
+    if (mock >= 0) return runMockLanguageServer(app.arguments().value(mock + 1));
     loadSyntaxDefinitions();
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) return runSmokeTests(app, window);

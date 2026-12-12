@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "project_files.hpp"
 
 #include <algorithm>
 #include <QDirIterator>
@@ -118,7 +119,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     QTimer scan;
     QTimer debounce;
     debounce.setSingleShot(true);
-    std::unique_ptr<QDirIterator> iterator;
+    std::unique_ptr<AsyncProjectFiles> iterator;
     QString filter;
     QSet<QString> visited;
     int examined = 0;
@@ -217,8 +218,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         }
         selectFirst();
         if (!scanDisk) return;
-        iterator = std::make_unique<QDirIterator>(root, QDir::Files | QDir::Readable | QDir::NoSymLinks,
-                                                  QDirIterator::Subdirectories);
+        iterator = std::make_unique<AsyncProjectFiles>(root);
         feedback->setText(tr("Searching workspace…"));
         cancelScan->show();
         scan.start(0);
@@ -226,6 +226,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     connect(&scan, &QTimer::timeout, &dialog, [&] {
         QElapsedTimer elapsed;
         elapsed.start();
+        if (!iterator || !iterator->ready()) return;
         while (iterator->hasNext() && elapsed.elapsed() < 10 && examined < fileLimit && results->count() < resultLimit) {
             const auto path = iterator->next();
             ++examined;
@@ -391,7 +392,7 @@ void Window::showProjectSearch() {
     auto *regex = new QCheckBox(tr("Regular expression"), &dialog);
     auto *whole = new QCheckBox(tr("Whole word"), &dialog);
     auto *include = new QLineEdit("*", &dialog);
-    auto *exclude = new QLineEdit(".git;.venv;build;node_modules", &dialog);
+    auto *exclude = new QLineEdit(sharedProjectExclusions().join(';'), &dialog);
     form->addRow(tr("File patterns (separated by ;)"), include);
     form->addRow(tr("Excluded folders"), exclude);
     form->addRow(matchCase);
@@ -415,7 +416,7 @@ void Window::showProjectSearch() {
     struct Change { QString path; QByteArray original; QString decoded; QList<Match> matches; };
     QList<Change> changes;
     QTimer scan;
-    std::unique_ptr<QDirIterator> files;
+    std::unique_ptr<AsyncProjectFiles> files;
     QString needle, replacement;
     QRegularExpression expression;
     int totalMatches = 0;
@@ -448,8 +449,7 @@ void Window::showProjectSearch() {
                                                                        : QRegularExpression::CaseInsensitiveOption);
         if (!expression.isValid()) { message->setText(expression.errorString()); return; }
         totalMatches = 0;
-        files = std::make_unique<QDirIterator>(root.absolutePath(),
-            QDir::Files | QDir::Readable | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        files = std::make_unique<AsyncProjectFiles>(root.absolutePath());
         examined = 0;
         bytesInPreview = 0;
         message->setText(tr("Scanning workspace…"));
@@ -458,6 +458,7 @@ void Window::showProjectSearch() {
     connect(&scan, &QTimer::timeout, &dialog, [&] {
         QElapsedTimer time;
         time.start();
+        if (!files || !files->ready()) return;
         while (files->hasNext() && time.elapsed() < 12 && examined < 15000 &&
                changes.size() < 300 && totalMatches < 3000 && bytesInPreview < 24 * 1024 * 1024) {
             const QString path = files->next();

@@ -27,6 +27,12 @@ public:
         connect(&previewRefresh, &QTimer::timeout, this, [this] { refresh(); });
         editors = new QSplitter(Qt::Horizontal, this);
         editors->addWidget(source);
+        lastFocused = source;
+        connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+            if (now == source) lastFocused = source;
+            for (auto *view : views) if (now == view) lastFocused = view;
+        });
+        connect(source->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) { syncScroll(source, value); });
         addWidget(editors);
         addWidget(preview);
         if (!path.isEmpty())
@@ -36,6 +42,7 @@ public:
             if (!preview->isHidden()) previewRefresh.start();
         });
     }
+    ~Document() override { QObject::disconnect(qApp, nullptr, this, nullptr); }
     static QString detect(const QString &path) {
         if (QFileInfo(path).fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0) return "CMake";
         const auto ext = QFileInfo(path).suffix().toLower();
@@ -75,55 +82,109 @@ public:
         }
     }
     void splitCode(Qt::Orientation orientation, Document *other = nullptr) {
+        if (views.size() >= 7) return;
         auto *target = other ? other : this;
-        if (second && splitTarget() != target) closeCodeSplit();
-        editors->setOrientation(orientation);
-        if (!second) {
-            second = new QPlainTextEdit(editors);
-            peer = target;
-            second->setDocument(target->source->document());
-            second->setFont(target->source->font());
-            second->setReadOnly(target->source->isReadOnly());
-            for (const auto operation : {QKeySequence::Undo, QKeySequence::Redo}) {
-                auto *shortcut = new QShortcut(QKeySequence(operation), second);
-                shortcut->setContext(Qt::WidgetShortcut);
-                connect(shortcut, &QShortcut::activated, second, [this, operation] {
-                    replay(operation == QKeySequence::Redo);
-                });
-            }
-            second->setLineWrapMode(QPlainTextEdit::NoWrap);
-            second->setTabStopDistance(target->source->tabStopDistance());
-            second->setTextCursor(target->source->textCursor());
-            editors->addWidget(second);
-            if (configureSplit) configureSplit(second);
-        }
-        editors->setSizes({1, 1});
+        auto *selected = focusedEditor();
+        auto *parent = qobject_cast<QSplitter *>(selected->parentWidget());
+        if (!parent) return;
+        auto *branch = new QSplitter(orientation);
+        parent->replaceWidget(parent->indexOf(selected), branch);
+        branch->addWidget(selected);
+        second = makeView(target, branch);
+        branch->addWidget(second); branch->setSizes({1, 1});
+        peer = target; lastFocused = second;
         second->setFocus();
     }
     Document *splitTarget() const { return peer.data(); }
-    Document *focusedDocument() { return second && second->hasFocus() && peer ? peer.data() : this; }
-    QPlainTextEdit *focusedEditor() { return second && second->hasFocus() ? second : source; }
-    void closeCodeSplit() { delete second; second = nullptr; peer.clear(); }
-
+    bool referencesDocument(const Document *doc) const {
+        for (auto target : viewTargets) if (target == doc) return true;
+        return false;
+    }
+    Document *focusedDocument() {
+        auto *view = focusedEditor();
+        return view == source ? this : viewTargets.value(view).data();
+    }
+    QPlainTextEdit *focusedEditor() {
+        for (auto *view : views) if (view->hasFocus()) { lastFocused = view; return view; }
+        if (source->hasFocus()) lastFocused = source;
+        return lastFocused ? lastFocused.data() : source;
+    }
+    void closeCodeSplit() {
+        if (views.isEmpty()) return;
+        scrolling = true;
+        source->setParent(this);
+        delete editors;
+        views.clear(); viewTargets.clear(); second = nullptr; peer.clear(); lastFocused = source; scrolling = false;
+        editors = new QSplitter(Qt::Horizontal, this); insertWidget(0, editors); editors->addWidget(source);
+    }
+    void setSynchronizedScrolling(bool enabled) { synchronizedScrolling = enabled; }
     QVariantMap codeSplitState() const {
-        if (!second || !peer || (peer != this && peer->path.isEmpty())) return {};
-        return {{"peerFile", peer != this ? peer->path : QString()}, {"layout", editors->saveState()}, {"firstCursor", source->textCursor().position()},
-            {"secondCursor", second->textCursor().position()}, {"firstScroll", source->verticalScrollBar()->value()},
-            {"secondScroll", second->verticalScrollBar()->value()}, {"orientation", int(editors->orientation())}};
+        if (views.isEmpty()) return {};
+        const auto serialize = [&](auto &&self, QWidget *widget) -> QVariantMap {
+            if (auto *splitter = qobject_cast<QSplitter *>(widget)) {
+                QVariantList children;
+                for (int i = 0; i < splitter->count(); ++i) children.append(self(self, splitter->widget(i)));
+                return {{"children", children}, {"orientation", int(splitter->orientation())}, {"state", splitter->saveState()}};
+            }
+            auto *view = qobject_cast<QPlainTextEdit *>(widget);
+            if (!view) return {};
+            const auto *target = view == source ? this : viewTargets.value(view).data();
+            return {{"primary", view == source}, {"file", target && target != this ? target->path : QString()},
+                {"cursor", view->textCursor().position()}, {"scroll", view->verticalScrollBar()->value()}};
+        };
+        return {{"peerFile", peer && peer != this ? peer->path : QString()}, {"tree", serialize(serialize, editors)},
+            {"orientation", int(editors->orientation())}, {"paneCount", views.size() + 1}};
     }
     void restoreCodeSplit(const QVariantMap &state, Document *other = nullptr) {
         if (state.isEmpty()) return;
-        splitCode(state.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal, other);
-        editors->restoreState(state.value("layout").toByteArray());
-        const auto restoreView = [&](QPlainTextEdit *editor, const QString &caret, const QString &scroll) {
-            auto cursor = editor->textCursor();
-            cursor.setPosition(qBound(0, state.value(caret).toInt(), editor->document()->characterCount() - 1));
-            editor->setTextCursor(cursor);
-            editor->verticalScrollBar()->setValue(state.value(scroll).toInt());
+        closeCodeSplit();
+        if (!state.contains("tree")) { splitCode(state.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal, other); return; }
+        source->setParent(this); delete editors; editors = nullptr;
+        int leaves = 0;
+        const auto build = [&](auto &&self, const QVariantMap &node, QWidget *parent, int depth) -> QWidget * {
+            if (depth > 8 || leaves > 7) return nullptr;
+            if (node.contains("children")) {
+                auto *splitter = new QSplitter(node.value("orientation").toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal, parent);
+                for (const auto &entry : node.value("children").toList()) if (auto *child = self(self, entry.toMap(), splitter, depth + 1)) splitter->addWidget(child);
+                splitter->restoreState(node.value("state").toByteArray()); return splitter;
+            }
+            const auto file = node.value("file").toString();
+            Document *target = file.isEmpty() ? this : other && other->path == file ? other : resolvePeer ? resolvePeer(file) : nullptr;
+            if (!target) return nullptr;
+            QPlainTextEdit *view = node.value("primary").toBool() ? source : makeView(target, parent);
+            ++leaves;
+            auto cursor = view->textCursor(); cursor.setPosition(qBound(0, node.value("cursor").toInt(), view->document()->characterCount() - 1));
+            view->setTextCursor(cursor); view->verticalScrollBar()->setValue(node.value("scroll").toInt());
+            return view;
         };
-        restoreView(source, "firstCursor", "firstScroll");
-        restoreView(second, "secondCursor", "secondScroll");
+        editors = qobject_cast<QSplitter *>(build(build, state.value("tree").toMap(), this, 0));
+        if (!editors) editors = new QSplitter(Qt::Horizontal, this);
+        insertWidget(0, editors);
+        if (!editors->isAncestorOf(source)) editors->insertWidget(0, source);
+        second = views.isEmpty() ? nullptr : views.last();
+        if (second) peer = viewTargets.value(second); else peer.clear();
+        lastFocused = source;
     }
+    void adoptState(const Document &other) {
+        encodingName = other.encodingName; lineEnding = other.lineEnding; utf8Bom = other.utf8Bom;
+        savedText = other.savedText; savedLineEnding = other.savedLineEnding; savedBom = other.savedBom; savedEncoding = other.savedEncoding;
+        diskFingerprint = other.diskFingerprint; trail = other.trail;
+        source->copyHistoryFrom(*other.source);
+    }
+    void focusSinglePane(bool enabled) {
+        auto *chosen = focusedEditor();
+        const auto visit = [&](auto &&self, QWidget *widget) -> bool {
+            if (auto *splitter = qobject_cast<QSplitter *>(widget)) {
+                bool visible = false;
+                for (int i = 0; i < splitter->count(); ++i) visible |= self(self, splitter->widget(i));
+                widget->setVisible(!enabled || visible); return visible;
+            }
+            widget->setVisible(!enabled || widget == chosen); return widget == chosen;
+        };
+        visit(visit, editors);
+    }
+    void syncViewFonts() { for (auto *view : views) if (auto target = viewTargets.value(view)) view->setFont(target->source->font()); }
+    std::function<Document *(const QString &)> resolvePeer;
     void showSource(bool show) { editors->setVisible(show); }
     void replay(bool redo) { focusedDocument()->source->replay(redo, focusedEditor()); }
     const QString &savedContent() const { return savedText; }
@@ -172,6 +233,34 @@ private:
     QString savedEncoding = "UTF-8";
     bool savedBom = false;
     QSplitter *editors;
+    QList<QPlainTextEdit *> views;
+    QHash<QPlainTextEdit *, QPointer<Document>> viewTargets;
+    QPointer<QPlainTextEdit> lastFocused;
+    bool synchronizedScrolling = false, scrolling = false;
+    QPlainTextEdit *makeView(Document *target, QWidget *parent) {
+        auto *view = new QPlainTextEdit(parent);
+        views.append(view); viewTargets.insert(view, target);
+        view->setDocument(target->source->document()); view->setFont(target->source->font());
+        view->setReadOnly(target->source->isReadOnly()); view->setLineWrapMode(QPlainTextEdit::NoWrap);
+        view->setTabStopDistance(target->source->tabStopDistance());
+        view->setTextCursor(target->source->textCursor());
+        for (const auto operation : {QKeySequence::Undo, QKeySequence::Redo}) {
+            auto *shortcut = new QShortcut(QKeySequence(operation), view); shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, view, [this, operation] { replay(operation == QKeySequence::Redo); });
+        }
+        connect(view, &QPlainTextEdit::cursorPositionChanged, view, [this, view] { if (view->hasFocus()) lastFocused = view; });
+        connect(view->verticalScrollBar(), &QScrollBar::valueChanged, view, [this, view](int value) { syncScroll(view, value); });
+        if (configureSplit) configureSplit(view);
+        return view;
+    }
+    void syncScroll(QPlainTextEdit *origin, int value) {
+        if (!synchronizedScrolling || scrolling) return;
+        scrolling = true;
+        const auto ratio = double(value) / qMax(1, origin->verticalScrollBar()->maximum());
+        auto all = views; all.prepend(source);
+        for (auto *view : all) if (view != origin) view->verticalScrollBar()->setValue(qRound(ratio * view->verticalScrollBar()->maximum()));
+        scrolling = false;
+    }
     QPlainTextEdit *second = nullptr;
     QPointer<Document> peer;
 };

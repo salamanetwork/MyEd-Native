@@ -52,3 +52,9 @@ The original 26–50 list was supplied by the user on 2026-12-12.
 - Save timeline, formatting previews and scrollable hover documentation.
 - Replace the terminal renderer with a mature VT implementation.
 - Broaden interactive tests across languages and platforms.
+
+## Current work: 0.3.9, parallel language servers and batch 51–75
+Implementation is local and validation is in progress. See docs/BATCH_51_75.md for scope,
+commands and limitations. The test suite includes a synthetic multi-process LSP server fixture;
+this verifies routing and process retention without requiring externally installed servers.
+Real HTML/CSS/JS/Python server acceptance and multi-monitor/drag interactions remain manual checks.

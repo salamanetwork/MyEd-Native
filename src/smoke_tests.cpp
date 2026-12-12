@@ -1,4 +1,6 @@
 #include "window.hpp"
+#include "project_operations.hpp"
+#include <QTemporaryDir>
 #include "text_operations.hpp"
 #include "content_tools.hpp"
 #include <QStringConverter>
@@ -8,8 +10,25 @@
 #include <QToolButton>
 #include <cstdio>
 
+int verifyParallelLanguageServers(QApplication &app);
 int runSmokeTests(QApplication &app, Window &window) {
+    if (const int failure = verifyParallelLanguageServers(app)) return failure;
+    const auto presets = languageServerPresets();
+    if (presets.value("HTML").key == presets.value("JavaScript").key || presets.value("CSS").key == presets.value("Python").key) return 88;
+    QTemporaryDir fixture;
+    QDir().mkpath(fixture.filePath("skip"));
+    QFile input(fixture.filePath("keep.txt")); input.open(QIODevice::WriteOnly); input.write("original"); input.close();
+    QFile skipped(fixture.filePath("skip/a.txt")); skipped.open(QIODevice::WriteOnly); skipped.write("ignored"); skipped.close();
+    const auto cancellation = std::make_shared<std::atomic_bool>(false);
+    const auto listed = collectProjectFiles(fixture.path(), {"skip"}, false, false, cancellation);
+    if (listed.size() != 1 || !listed.first().endsWith("keep.txt") || ProjectOperations::inside(fixture.path(), fixture.path() + "/../outside")) return 89;
+    QString writeError;
+    if (ProjectOperations::applyWrites({{input.fileName(), "wrong baseline", "bad", true}}, writeError) ||
+        ProjectOperations::digest(input.fileName()) != QCryptographicHash::hash("original", QCryptographicHash::Sha256)) return 90;
+    const auto origin = fixture.filePath("a.md"), oldTarget = fixture.filePath("old.txt"), newTarget = fixture.filePath("nested/new.txt");
+    if (ProjectOperations::relocateMarkdown("[link](old.txt#section)", origin, oldTarget, newTarget) != "[link](nested/new.txt#section)") return 91;
     if (!window.verifyContexts()) return 5;
+    if (!window.verifyWindowTools()) return 94;
     window.show();
     app.processEvents();
     for (auto *panel : window.findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
@@ -227,6 +246,11 @@ int runSmokeTests(QApplication &app, Window &window) {
     if (history.source->toPlainText() != QString(25, 'x')) return 31;
     history.splitCode(Qt::Horizontal);
     if (history.codeSplitState().isEmpty()) return 32;
+    history.splitCode(Qt::Vertical);
+    if (history.codeSplitState().value("paneCount").toInt() != 3) return 92;
+    const auto nested = history.codeSplitState();
+    history.closeCodeSplit(); history.restoreCodeSplit(nested);
+    if (history.codeSplitState().value("paneCount").toInt() != 3) return 93;
     history.closeCodeSplit();
     Document other("other.txt", "peer");
     history.splitCode(Qt::Vertical, &other);

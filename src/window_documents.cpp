@@ -49,6 +49,11 @@ void Window::syncConsole() {
 
 void Window::addDocument(const QString &path, const QString &text) {
         auto *doc = new Document(path, text);
+        doc->setSynchronizedScrolling(QSettings().value("editor/syncScroll", false).toBool());
+        doc->resolvePeer = [this](const QString &path) -> Document * {
+            for (int i = 0; i < tabs.count(); ++i) if (auto *peer = static_cast<Document *>(tabs.widget(i)); peer->path == path) return peer;
+            return nullptr;
+        };
         const auto watchDrops = [this](QPlainTextEdit *editor) {
             editor->viewport()->setAcceptDrops(true);
             editor->viewport()->installEventFilter(this);
@@ -65,6 +70,11 @@ void Window::addDocument(const QString &path, const QString &text) {
             if (doc->isDirty() && !doc->recoveryTimer.isActive()) doc->recoveryTimer.start();
         });
         doc->source->applyFont(codeFont());
+        doc->source->refreshSyntax();
+        if (activeTabGroup != "*") {
+            doc->setProperty("tabGroup", activeTabGroup);
+            doc->setProperty("tabGroupColor", QSettings().value("tabs/groups").toMap().value(activeTabGroup));
+        }
         doc->source->setMinimapVisible(QSettings().value("editor/minimap", false).toBool());
         doc->source->workspaceCompletions = [this](const QString &language) {
             const auto found = projectSymbols.constFind(language);
@@ -156,9 +166,29 @@ void Window::addDocument(const QString &path, const QString &text) {
         connect(doc->source, &QPlainTextEdit::selectionChanged, this, [this] { updateEditorStatus(); });
         label(doc);
         doc->source->setFocus();
+        applyTabGroup(activeTabGroup);
     }
 
 bool Window::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == tabs.tabBar()) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                draggedTab = static_cast<Document *>(tabs.widget(tabs.tabBar()->tabAt(mouse->position().toPoint())));
+                tabDragOrigin = mouse->globalPosition().toPoint();
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && draggedTab) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            const auto point = mouse->globalPosition().toPoint();
+            const auto doc = draggedTab; draggedTab.clear();
+            if ((point - tabDragOrigin).manhattanLength() > QApplication::startDragDistance() && !frameGeometry().contains(point)) {
+                QPointer<Window> destination;
+                for (auto window : windowRegistry()) if (window && window != this && window->isVisible() && window->frameGeometry().contains(point)) destination = window;
+                QTimer::singleShot(0, this, [this, doc, destination] { if (doc) transferTab(doc, destination); });
+            }
+        }
+    }
+
     if (watched == tabs.tabBar() && event->type() == QEvent::MouseButtonDblClick) {
         const auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton && tabs.tabBar()->tabAt(mouse->position().toPoint()) < 0) {
@@ -214,10 +244,12 @@ void Window::label(Document *doc) {
             doc->record(dirty ? tr("Unsaved changes") : tr("Matches saved content"));
             if (!dirty && !doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
-        const auto name = doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName();
+        const auto name = doc->path.isEmpty() ? (doc->property("scratch").toBool() ? tr("Scratch") : tr("Untitled")) : QFileInfo(doc->path).fileName();
         tabs.setTabText(tabs.indexOf(doc), (doc->property("myedPinnedTab").toBool() ? QStringLiteral("◆ ") : QString())
             + name + (doc->isDirty() ? "*" : ""));
         tabs.setTabIcon(tabs.indexOf(doc), myEdFileIcon(doc->path));
+        const auto groupColor = doc->property("tabGroupColor").value<QColor>();
+        tabs.tabBar()->setTabTextColor(tabs.indexOf(doc), groupColor.isValid() ? groupColor : palette().color(QPalette::Text));
         updateTitle();
     }
 
@@ -415,7 +447,7 @@ void Window::closeTab(int index, bool confirmChanges) {
         if (pinnedSplit == doc) pinnedSplit.clear();
         for (int i = 0; i < tabs.count(); ++i) {
             auto *panel = static_cast<Document *>(tabs.widget(i));
-            if (panel == doc || panel->splitTarget() == doc) panel->closeCodeSplit();
+            if (panel == doc || panel->referencesDocument(doc)) panel->closeCodeSplit();
         }
         if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         tabs.removeTab(index);

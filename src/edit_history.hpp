@@ -52,6 +52,9 @@ public:
     }
 
     void setLimit(int value) { limit = qBound(1, value, 10000); trim(); }
+    void copyFrom(const EditHistory &other) {
+        snapshot = other.snapshot; undoSteps = other.undoSteps; redoSteps = other.redoSteps; limit = other.limit;
+    }
     bool canUndo() const { return !undoSteps.isEmpty(); }
     bool canRedo() const { return !redoSteps.isEmpty(); }
 

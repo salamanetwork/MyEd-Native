@@ -3,7 +3,7 @@
 #include "document.hpp"
 #include "project_index.hpp"
 #include "command_console.hpp"
-#include "outline_client.hpp"
+#include "language_servers.hpp"
 #include "terminal.hpp"
 #include <QMainWindow>
 #include <QDockWidget>
@@ -17,6 +17,7 @@
 
 class QCheckBox;
 class QMenu;
+class QToolBar;
 
 struct Project { QString file; QString name; QString root; };
 
@@ -43,6 +44,7 @@ public:
     void closeProject();
 
     bool verifyContexts();
+    bool verifyWindowTools();
 
     Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
     bool loadWorkspace(const QString &path, bool report = true);
@@ -126,7 +128,26 @@ private:
     void showProjectSearch();
     void configureShortcuts(bool interactive);
     void snippetLibrary(bool project);
+    static QList<QPointer<Window>> &windowRegistry();
+    void addLayoutTools(QMenu *file, QMenu *view);
+    void applyTabGroup(const QString &group);
+    bool transferTab(Document *doc, Window *target);
+    QString displayProfileKey() const;
+    void togglePresentation(bool enabled);
+    void toggleFocusEditor(bool enabled);
+    QString activeTabGroup = "*";
+    QPointer<Document> draggedTab, focusedDocument;
+    QPoint tabDragOrigin;
+    bool presentationMode = false, editorMaximized = false, presentationMenu = true;
+    QByteArray focusLayout, presentationLayout;
+    QMap<QToolBar *, bool> presentationToolbars;
+    QMap<QDockWidget *, bool> presentationPanels, focusPanels;
     void addTextOperations(QMenu *edit);
+    void addProjectTools(QMenu *file, QMenu *tools);
+    void projectReport(int kind);
+    void moveLinkedFile();
+    void batchRenameFiles();
+    void compareFolders();
     void addContentTools(QMenu *file, QMenu *edit, QMenu *tools);
     void addDataTools(QMenu *file, QMenu *edit, QMenu *tools);
     void addFileInspectionTools(QMenu *file, QMenu *tools);
@@ -136,7 +157,7 @@ private:
     void inspectArchive();
     void addEditingTools(QMenu *file, QMenu *edit, QMenu *view);
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
-    OutlineClient outline;
+    LanguageServers outline;
     QString outlineKind;
     QPalette defaultPalette;
     QFont defaultFont;
@@ -161,6 +182,7 @@ private:
     void startLanguageServer(bool interactive = true);
     void scheduleLanguageServer();
     void configureServer();
+    QString serverRoot(const Document *doc) const;
     void refreshOutline(bool clear = true);
     QLineEdit symbolFilter;
     void filterSymbols();

@@ -44,6 +44,9 @@ void Window::requestSignature(bool explicitRequest) {
 QString Window::languageId(const Document *doc) {
         if (doc->language == "C/C++")
             return QFileInfo(doc->path).suffix().toLower() == "c" ? "c" : "cpp";
+        const auto extension = QFileInfo(doc->path).suffix().toLower();
+        if (extension == "jsx") return "javascriptreact";
+        if (extension == "tsx") return "typescriptreact";
         const auto plugin = syntaxDefinitions().constFind(doc->language);
         if (plugin != syntaxDefinitions().cend()) return plugin->id;
         return doc->language.toLower();
@@ -52,9 +55,8 @@ QString Window::languageId(const Document *doc) {
 QString Window::serverKey(const Document *doc) {
         const auto plugin = syntaxDefinitions().constFind(doc->language);
         if (plugin != syntaxDefinitions().cend()) return "syntax-" + plugin->id;
-        const auto id = languageId(doc);
-        return id == "c" || id == "cpp" ? QString("clangd") : id == "php" ? QString("intelephense") : id == "python" ? QString("pylsp")
-             : id == "perl" ? QString("perlnavigator") : QString();
+        const auto preset = languageServerPresets().value(doc->language);
+        return preset.key.isEmpty() ? "syntax-" + languageId(doc) : preset.key;
     }
 
 void Window::scheduleLanguageServer() {
@@ -69,21 +71,41 @@ void Window::scheduleLanguageServer() {
 
 void Window::startLanguageServer(bool interactive) {
         const auto *doc = current();
+        if (!interactive && !QSettings().value("lsp/autoStart", true).toBool()) return;
         if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) {
             if (interactive) statusBar()->showMessage(tr("Open or save a supported source file to start its language server."), 6000);
             return;
         }
         const auto key = serverKey(doc);
+        if (outline.select(key, serverRoot(doc))) { outlineKind = key; refreshOutline(); return; }
+        static QHash<QString, qint64> lastLookup;
+        const auto lookupKey = key + '\n' + serverRoot(doc);
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        if (!interactive && now - lastLookup.value(lookupKey) < 10000) return;
+        lastLookup.insert(lookupKey, now);
         const auto configured = QSettings().value("lsp/" + key).toString().trimmed();
         if (configured.isEmpty() && key.startsWith("syntax-")) {
             if (interactive) statusBar()->showMessage(tr("Configure a language server command for this syntax first."), 6000);
             return;
         }
-        QStringList args = configured.isEmpty() ? QStringList{key} : QProcess::splitCommand(configured);
-        if ((key == "perlnavigator" || key == "intelephense") && configured.isEmpty()) args.append("--stdio");
-        if (args.isEmpty()) return;
+        QString defaultCommand;
+        for (const auto &preset : languageServerPresets()) if (preset.key == key) defaultCommand = preset.command;
+        QStringList args = QProcess::splitCommand(configured.isEmpty() ? defaultCommand : configured);
+        if (args.isEmpty()) { if (interactive) problem(tr("Configure an executable and arguments for this language first.")); return; }
         auto program = args.takeFirst();
         if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
+#ifdef Q_OS_WIN
+        if (program.isEmpty()) {
+            const auto token = QProcess::splitCommand(configured.isEmpty() ? defaultCommand : configured).value(0);
+            for (const auto &folder : languageServerPaths()) {
+                for (const auto &extension : {"", ".exe", ".cmd", ".bat"}) {
+                    const auto candidate = QDir(folder).filePath(token + extension);
+                    if (QFileInfo(candidate).isFile()) { program = candidate; break; }
+                }
+                if (!program.isEmpty()) break;
+            }
+        }
+#endif
         if (program.isEmpty() || !QFileInfo(program).isFile()) {
             if (!interactive) {
                 OutlineClient::log("not found", tr("Could not locate %1").arg(key));
@@ -96,12 +118,7 @@ void Window::startLanguageServer(bool interactive) {
             if (program.isEmpty()) return;
             QSettings().setValue("lsp/" + key, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(program)));
         }
-        QString root = QFileInfo(doc->path).absolutePath();
-        if (!activeRoot.isEmpty()) {
-            const auto relative = QDir(activeRoot).relativeFilePath(doc->path);
-            if (!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../"))
-                root = activeRoot;
-        }
+        const auto root = serverRoot(doc);
         if (key == "clangd" && QFileInfo(QDir(root).filePath("build/compile_commands.json")).isFile()
             && !QFileInfo(QDir(root).filePath("compile_commands.json")).isFile())
             args.append("--compile-commands-dir=" + QDir(root).filePath("build"));
@@ -109,22 +126,42 @@ void Window::startLanguageServer(bool interactive) {
         if (key == "clangd" && !args.contains("--background-index") && !args.contains("--background-index=false"))
             args.append("--background-index");
         outlineKind = key;
+        outline.select(key, root);
         outline.start(program, args, root);
         refreshOutline();
     }
 
-void Window::configureServer() {
-        const auto *doc = current();
-        if (!doc || serverKey(doc).isEmpty()) return;
-        const auto key = serverKey(doc);
-        QSettings settings;
-        bool accepted;
-        auto command = QInputDialog::getText(this, tr("Language server command"),
-            tr("Executable and arguments for %1").arg(key), QLineEdit::Normal,
-            settings.value("lsp/" + key, key.startsWith("syntax-") ? QString() :
-                (key == "perlnavigator" || key == "intelephense") ? key + " --stdio" : key).toString(), &accepted);
-        if (accepted) settings.setValue("lsp/" + key, command.trimmed());
+QString Window::serverRoot(const Document *doc) const {
+    if (!doc) return {};
+    if (!activeRoot.isEmpty()) {
+        const auto relative = QDir(activeRoot).relativeFilePath(doc->path);
+        if (!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../")) return activeRoot;
     }
+    return QFileInfo(doc->path).absolutePath();
+}
+
+void Window::configureServer() {
+    const auto presets = languageServerPresets();
+    QStringList languages = presets.keys();
+    for (const auto &syntax : additionalBuiltInSyntax()) if (!languages.contains(syntax.name)) languages.append(syntax.name);
+    for (const auto &syntax : syntaxDefinitions()) if (!languages.contains(syntax.name)) languages.append(syntax.name);
+    languages.sort();
+    bool accepted = false;
+    const auto language = QInputDialog::getItem(this, tr("Configure Language Server"), tr("Language — independent of the active file"),
+        languages, qMax(0, languages.indexOf(current() ? current()->language : QString())), true, &accepted).trimmed();
+    if (!accepted || language.isEmpty()) return;
+    const auto preset = presets.value(language);
+    const auto custom = syntaxDefinitions().value(language);
+    const auto key = !preset.key.isEmpty() ? preset.key : "syntax-" + (custom.id.isEmpty() ? language.toLower() : custom.id);
+    QSettings settings;
+    const auto command = QInputDialog::getText(this, tr("Language Server Command"),
+        tr("Executable and arguments for %1. Quote paths containing spaces.\nAn empty value uses the preset, when available.").arg(language),
+        QLineEdit::Normal, settings.value("lsp/" + key, preset.command).toString(), &accepted);
+    if (accepted) {
+        settings.setValue("lsp/" + key, command.trimmed());
+        if (current() && serverKey(current()) == key) { outline.stop(); startLanguageServer(false); }
+    }
+}
 
 void Window::refreshOutline(bool clear) {
         if (clear) {
@@ -133,6 +170,7 @@ void Window::refreshOutline(bool clear) {
             problems.clear();
         }
         const auto *doc = current();
+        if (doc && outline.select(serverKey(doc), serverRoot(doc))) outlineKind = serverKey(doc);
         if (!doc || serverKey(doc) != outlineKind || !outline.running()) {
             outline.update({}, {}, {});
             return;
