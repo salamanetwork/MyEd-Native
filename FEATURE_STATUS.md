@@ -61,3 +61,13 @@ See docs/BATCH_51_75_AR.md for the Arabic guide and docs/BATCH_51_75.md for scop
 commands and limitations. The test suite includes a synthetic multi-process LSP server fixture;
 this verifies routing and process retention without requiring externally installed servers.
 Real HTML/CSS/JS/Python server acceptance and multi-monitor/drag interactions remain manual checks.
+
+## Current work: 0.4.0, batch 76–100
+The verified 0.3.9 baseline was restored from 975818cea6eb31e3213f895f57806efedf62acb7,
+and every baseline blob was checked against GitHub before adding this batch.
+Implementation and validation are in progress. Scope and limits are documented in
+`docs/BATCH_76_100_AR.md`; the separate-process API is specified in `docs/EXTENSIONS.md`.
+New checks cover Markdown headings/tables/embedded export, PDF creation, line geometry,
+project configuration, stdin/environment/task logs and extension handshakes/edit/error handling.
+Real printer output, platform font coverage, preview interaction and third-party extensions
+still require interactive acceptance.

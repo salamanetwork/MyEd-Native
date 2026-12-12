@@ -18,6 +18,7 @@
 class QCheckBox;
 class QMenu;
 class QToolBar;
+class ExtensionHost;
 
 struct Project { QString file; QString name; QString root; };
 
@@ -113,7 +114,11 @@ private:
     void checkpoint(Document *doc);
     void recoverDocuments();
     void runProjectTask(bool build, bool configure = false);
-    void runTaskCommand(const QString &command);
+    void runTaskCommand(const QString &command, const QByteArray &input = {});
+    void addTaskTools(QMenu *tools);
+    void configureProjectRuntime();
+    void runCurrentWithRuntime(const QByteArray &input);
+    void configureTaskLogDirectory();
     QString namedTasksKey() const;
     void refreshTaskExplorer();
     void addNamedTask();
@@ -148,6 +153,18 @@ private:
     void moveLinkedFile();
     void batchRenameFiles();
     void compareFolders();
+    QMenu *extensionsMenu = nullptr;
+    QHash<QString, QPointer<ExtensionHost>> extensions;
+    void addExtensionTools(QMenu *tools);
+    void loadExtension();
+    void stopExtensions();
+    QTreeWidget *markdownContents = nullptr;
+    QDockWidget *markdownContentsDock = nullptr;
+    void addDocumentTools(QMenu *file, QMenu *view, QMenu *tools);
+    void showMarkdownContents();
+    void refreshMarkdownContents();
+    void editMarkdownTable();
+    void printDocument(bool preview, bool selection, bool pdf);
     void addContentTools(QMenu *file, QMenu *edit, QMenu *tools);
     void addDataTools(QMenu *file, QMenu *edit, QMenu *tools);
     void addFileInspectionTools(QMenu *file, QMenu *tools);

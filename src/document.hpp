@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor.hpp"
+#include "preview_browser.hpp"
 #include <QSplitter>
 #include <QPointer>
 #include <QShortcut>
@@ -16,12 +17,29 @@ public:
         source = new Editor(text, this);
         markSaved();
         record(file.isEmpty() ? tr("Created") : tr("Opened"));
-        preview = new QTextBrowser(this);
+        preview = new PreviewBrowser(this);
+        preview->headingActivated = [this](int line) {
+            const auto block = source->document()->findBlockByNumber(line);
+            if (block.isValid()) { source->setTextCursor(QTextCursor(block)); source->ensureCursorVisible(); source->setFocus(); }
+        };
         preview->setOpenLinks(false);
         connect(preview, &QTextBrowser::anchorClicked, this, [](const QUrl &url) {
             if (url.scheme() == "https" || url.scheme() == "http") QDesktopServices::openUrl(url);
         });
         setLanguage(detect(path));
+        previewSynchronized = QSettings().value("markdown/syncScroll", false).toBool();
+        connect(source->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+            if (!previewSynchronized || previewScrolling || preview->isHidden()) return;
+            previewScrolling = true;
+            preview->verticalScrollBar()->setValue(qRound(double(value) / qMax(1, source->verticalScrollBar()->maximum()) * preview->verticalScrollBar()->maximum()));
+            previewScrolling = false;
+        });
+        connect(preview->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+            if (!previewSynchronized || previewScrolling || preview->isHidden()) return;
+            previewScrolling = true;
+            source->verticalScrollBar()->setValue(qRound(double(value) / qMax(1, preview->verticalScrollBar()->maximum()) * source->verticalScrollBar()->maximum()));
+            previewScrolling = false;
+        });
         previewRefresh.setSingleShot(true);
         previewRefresh.setInterval(150);
         connect(&previewRefresh, &QTimer::timeout, this, [this] { refresh(); });
@@ -65,8 +83,10 @@ public:
     bool canPreview() const { return language == "Markdown" || language == "JSON" || language == "XML"; }
     void refresh() {
         const auto text = source->toPlainText();
+        if (text.size() > 1024 * 1024) { preview->setPlainText(tr("Preview is limited to 1 MiB; the source remains editable.")); return; }
         if (language == "Markdown") {
             preview->setMarkdown(text);
+            MarkdownTools::mapHeadings(preview->document(), MarkdownTools::headings(text));
         } else if (language == "JSON") {
             QJsonParseError error;
             const auto doc = QJsonDocument::fromJson(text.toUtf8(), &error);
@@ -117,6 +137,7 @@ public:
         views.clear(); viewTargets.clear(); second = nullptr; peer.clear(); lastFocused = source; scrolling = false;
         editors = new QSplitter(Qt::Horizontal, this); insertWidget(0, editors); editors->addWidget(source);
     }
+    void setPreviewSynchronizedScrolling(bool enabled) { previewSynchronized = enabled; }
     void setSynchronizedScrolling(bool enabled) { synchronizedScrolling = enabled; }
     QVariantMap codeSplitState() const {
         if (views.isEmpty()) return {};
@@ -226,7 +247,7 @@ public:
     QString encodingName = "UTF-8";
     bool utf8Bom = false;
     Editor *source;
-    QTextBrowser *preview;
+    PreviewBrowser *preview;
 private:
     QString savedText;
     QByteArray savedLineEnding;
@@ -237,6 +258,7 @@ private:
     QHash<QPlainTextEdit *, QPointer<Document>> viewTargets;
     QPointer<QPlainTextEdit> lastFocused;
     bool synchronizedScrolling = false, scrolling = false;
+    bool previewSynchronized = false, previewScrolling = false;
     QPlainTextEdit *makeView(Document *target, QWidget *parent) {
         auto *view = new QPlainTextEdit(parent);
         views.append(view); viewTargets.insert(view, target);

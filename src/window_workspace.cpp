@@ -261,6 +261,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("activeProjectRow", projectsView.currentRow());
         }
         console.stop();
+        stopExtensions();
         outline.stopAll();
         terminal.closeAll();
         event->accept();

@@ -3,6 +3,7 @@
 #include "syntax.hpp"
 #include "content_tools.hpp"
 #include "edit_history.hpp"
+#include "spaced_plain_layout.hpp"
 #include <QPlainTextEdit>
 #include <QStandardItemModel>
 #include <QCompleter>
@@ -61,6 +62,7 @@ public:
         font.setPointSize(14);
         setFont(font);
         setLineWrapMode(QPlainTextEdit::NoWrap);
+        document()->setDocumentLayout(new SpacedPlainLayout(document()));
         applyIndentSettings();
         gutter.setObjectName("lineNumberGutter");
         connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutter(); });
@@ -298,6 +300,8 @@ public:
         autoIndent = settings.value("editor/autoIndent", true).toBool();
         blankDedent = settings.value("editor/pythonBlankDedent", true).toBool();
         setTabStopDistance(fontMetrics().horizontalAdvance(' ') * indentWidth);
+        appliedLineHeight = qBound(100, settings.value("editor/lineHeight", 100).toInt(), 250);
+        static_cast<SpacedPlainLayout *>(document()->documentLayout())->setHeightPercent(appliedLineHeight);
         setCursorWidth(qBound(1, settings.value("editor/caretWidth", 1).toInt(), 8));
         caretSpotlight = settings.value("editor/caretSpotlight", false).toBool();
         readingColumns = qBound(40, settings.value("editor/readingColumns", 90).toInt(), 160);
@@ -769,6 +773,7 @@ private:
     EditHistory history;
     QTimer completionTimer;
     int indentWidth = 4;
+    int appliedLineHeight = 100;
     bool useSpaces = true, autoIndent = true, blankDedent = true;
     bool initialized = false, readingMode = false, caretSpotlight = false;
     int readingColumns = 90;
@@ -1060,8 +1065,8 @@ private:
                     if (color.isValid()) painter.fillRect(1, int(bounds.top()) + 3, 8, qMax(8, fontMetrics().height() - 6), color);
                 }
                 painter.setPen(palette().color(active ? QPalette::Text : QPalette::PlaceholderText));
-                painter.drawText(0, int(bounds.top()), target->width() - 6, fontMetrics().height(),
-                                 Qt::AlignRight, QString::number(block.blockNumber() + 1));
+                painter.drawText(0, int(bounds.top()), target->width() - 6, fontMetrics().height() * appliedLineHeight / 100,
+                                 Qt::AlignRight | Qt::AlignVCenter, QString::number(block.blockNumber() + 1));
             }
             block = block.next();
         }

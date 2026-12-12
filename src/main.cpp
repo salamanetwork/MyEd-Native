@@ -3,6 +3,8 @@
 #include <QIcon>
 
 int runMockLanguageServer(const QString &name);
+int runMockExtension(bool malformed);
+int runMockTask();
 
 int runSmokeTests(QApplication &app, Window &window);
 
@@ -15,6 +17,9 @@ int main(int argc, char **argv) {
     QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() + "/fonts/FiraCode-Medium.ttf");
     const int mock = app.arguments().indexOf("--mock-lsp");
     if (mock >= 0) return runMockLanguageServer(app.arguments().value(mock + 1));
+    const int extension = app.arguments().indexOf("--mock-extension");
+    if (extension >= 0) return runMockExtension(app.arguments().value(extension + 1) == "bad");
+    if (app.arguments().contains("--mock-task")) return runMockTask();
     loadSyntaxDefinitions();
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) return runSmokeTests(app, window);

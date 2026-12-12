@@ -1,4 +1,10 @@
 #include "window.hpp"
+#include "markdown_tools.hpp"
+#include "print_tools.hpp"
+#include "project_preferences.hpp"
+#include <QPdfWriter>
+#include <QBuffer>
+#include <QAbstractTextDocumentLayout>
 #include "project_operations.hpp"
 #include <QTemporaryDir>
 #include "text_operations.hpp"
@@ -11,8 +17,37 @@
 #include <cstdio>
 
 int verifyParallelLanguageServers(QApplication &app);
+int verifyExtensionsAndTasks(QApplication &app);
 int runSmokeTests(QApplication &app, Window &window) {
     if (const int failure = verifyParallelLanguageServers(app)) return failure;
+    if (const int failure = verifyExtensionsAndTasks(app)) return failure;
+    const auto headingValues = MarkdownTools::headings("# First\n```\n# Not a heading\n```\nSecond\n======\n");
+    if (headingValues.size() != 2 || headingValues.at(1).line != 4) return 111;
+    const auto tableValues = MarkdownTools::tables("| Name | Value |\n| --- | :---: |\n| a\\|b | c |\n");
+    if (tableValues.size() != 1 || tableValues.first().rows.at(1).first() != "a|b" ||
+        MarkdownTools::tables(MarkdownTools::serializeTable(tableValues.first().rows, tableValues.first().separators)).size() != 1) return 112;
+    QTextDocument rich; rich.setMarkdown("# Heading\nText"); MarkdownTools::mapHeadings(&rich, {{"Heading", 0, 1}});
+    if (!rich.firstBlock().blockFormat().property(MarkdownTools::SourceLineProperty).isValid() || rich.firstBlock().blockFormat().property(MarkdownTools::SourceLineProperty).toInt() != 0) return 113;
+    QImage image(2, 2, QImage::Format_RGB32); image.fill(Qt::red);
+    QTextDocument html; html.addResource(QTextDocument::ImageResource, QUrl("image.png"), image); QTextCursor imageCursor(&html); imageCursor.insertImage("image.png");
+    QString htmlError; const auto standalone = MarkdownTools::standaloneHtml(&html, htmlError);
+    if (!htmlError.isEmpty() || !standalone.contains("data:image/png;base64,")) return 114;
+    QByteArray pdf; QBuffer pdfOutput(&pdf); pdfOutput.open(QIODevice::WriteOnly);
+    QTextDocument printable; printable.setPlainText(QString("Printable line\n").repeated(200)); QString printError;
+    { QPdfWriter writer(&pdfOutput); writer.setResolution(96); if (!PrintTools::render(&printable, &writer, "sample.txt", "${FILE_NAME} ${PAGE}/${PAGES}", printError)) return 115; }
+    if (!pdf.startsWith("%PDF") || printable.pageCount() < 2) return 116;
+    QVariantMap environment; QString configError;
+    if (!ProjectPreferences::parseEnvironment("NAME=a=b\nOTHER=value", environment, configError) || environment.value("NAME").toString() != "a=b" ||
+        ProjectPreferences::parseEnvironment("INVALID-NAME=value", environment, configError)) return 117;
+    const QJsonObject config{{"schemaVersion", 1}, {"toolchain", QJsonObject{{"program", "python"}, {"arguments", QJsonArray{"-u"}}}}};
+    if (!ProjectPreferences::validate(config, configError) || ProjectPreferences::validate({{"schemaVersion", 999}}, configError)) return 118;
+    Editor typography("line one\nline two", nullptr);
+    auto *spacingLayout = static_cast<SpacedPlainLayout *>(typography.document()->documentLayout());
+    const auto firstBlock = typography.document()->firstBlock();
+    spacingLayout->setHeightPercent(100); const auto normalHeight = spacingLayout->blockBoundingRect(firstBlock).height();
+    spacingLayout->setHeightPercent(180); const auto spacedHeight = spacingLayout->blockBoundingRect(firstBlock).height();
+    if (spacedHeight < normalHeight * 1.7 || typography.toPlainText() != "line one\nline two") return 119;
+    spacingLayout->setHeightPercent(100);
     const auto presets = languageServerPresets();
     if (presets.value("HTML").key == presets.value("JavaScript").key || presets.value("CSS").key == presets.value("Python").key) return 88;
     QTemporaryDir fixture;

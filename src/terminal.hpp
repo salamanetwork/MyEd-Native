@@ -490,6 +490,14 @@ public:
 #endif
     }
 
+    bool findOutput(const QString &text) {
+        auto *page = tabs.currentWidget(); if (!page) return false;
+        for (auto *session : page->findChildren<QPlainTextEdit *>()) {
+            if (!session->find(text)) { session->moveCursor(QTextCursor::Start); if (!session->find(text)) continue; }
+            session->setFocus(); return true;
+        }
+        return false;
+    }
     QString directory;
 
 private:

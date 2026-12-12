@@ -100,7 +100,14 @@ QFont Window::codeFont() const {
             fallback = QFontDatabase::systemFont(QFontDatabase::FixedFont);
             fallback.setPointSize(14);
         }
-        return QSettings().value("preferences/editorFont", fallback).value<QFont>();
+        auto font = QSettings().value("preferences/editorFont", fallback).value<QFont>();
+        auto families = font.families();
+        for (const auto &key : {"editor/arabicFont", "editor/symbolFont"}) {
+            const auto name = QSettings().value(key).toString(); if (!name.isEmpty() && !families.contains(name)) families.append(name);
+        }
+        font.setFamilies(families);
+        font.setLetterSpacing(QFont::AbsoluteSpacing, qBound(-1.0, QSettings().value("editor/letterSpacing", 0).toDouble(), 8.0));
+        return font;
     }
 
 void Window::zoomUi(int step) {

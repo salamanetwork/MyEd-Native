@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "project_preferences.hpp"
 
 #include <QDialog>
 #include <QListWidget>
@@ -45,6 +46,8 @@ void Window::syncConsole() {
             console.directory = QFileInfo(current()->path).absolutePath();
         if (console.directory.isEmpty()) console.directory = QDir::homePath();
         terminal.directory = console.directory;
+        console.environment = ProjectPreferences::environment(activeRoot);
+        configureTaskLogDirectory();
     }
 
 void Window::addDocument(const QString &path, const QString &text) {
@@ -63,6 +66,7 @@ void Window::addDocument(const QString &path, const QString &text) {
             editor->viewport()->setProperty("myedSplitDrop", true);
             watchDrops(editor);
         };
+        connect(&doc->previewRefresh, &QTimer::timeout, this, [this, doc] { if (current() == doc) refreshMarkdownContents(); });
         doc->recoveryTimer.setSingleShot(true);
         doc->recoveryTimer.setInterval(1000);
         connect(&doc->recoveryTimer, &QTimer::timeout, doc, [this, doc] { checkpoint(doc); });
@@ -156,6 +160,7 @@ void Window::addDocument(const QString &path, const QString &text) {
         });
         connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
             if (current() == doc && outline.running()) refreshOutline(false);
+            if (current() == doc && markdownContentsDock && markdownContentsDock->isVisible() && !doc->previewRefresh.isActive()) doc->previewRefresh.start();
         });
         const auto index = tabs.addTab(doc, tr("Untitled"));
         tabs.setCurrentIndex(index);
@@ -463,6 +468,7 @@ void Window::setMode(bool source, bool preview) {
     }
 
 Window::~Window() {
+    stopExtensions();
     if (indexCancel) indexCancel->store(true);
     if (indexJob.valid()) indexJob.wait();
     for (int i = 0; i < tabs.count(); ++i)
@@ -494,7 +500,9 @@ void Window::runProjectTask(bool build, bool configure) {
     QSettings settings;
     const auto key = QStringLiteral("projectTasks/%1/%2")
         .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()), build ? "build" : "run");
-    auto command = settings.value(key).toString();
+    QString configError; const auto config = ProjectPreferences::effective(activeRoot, configError);
+    if (!configError.isEmpty()) { problem(configError); return; }
+    auto command = config.value("tasks").toObject().value(build ? "build" : "run").toString();
     if (configure || command.trimmed().isEmpty()) {
         bool ok = false;
         command = QInputDialog::getText(this, build ? tr("Build Command") : tr("Run Command"),
@@ -514,7 +522,8 @@ QString Window::namedTasksKey() const {
 void Window::refreshTaskExplorer() {
     taskView.clear();
     if (activeRoot.isEmpty()) return;
-    const auto tasks = QSettings().value(namedTasksKey()).toMap();
+    QString error; const auto config = ProjectPreferences::effective(activeRoot, error);
+    const auto tasks = config.value("tasks").toObject().value("named").toObject().toVariantMap();
     for (auto task = tasks.cbegin(); task != tasks.cend(); ++task) {
         auto *item = new QListWidgetItem(task.key(), &taskView);
         item->setData(Qt::UserRole, task.value());
@@ -545,11 +554,11 @@ void Window::runNamedTask(QListWidgetItem *item) {
     runTaskCommand(item->data(Qt::UserRole).toString());
 }
 
-void Window::runTaskCommand(const QString &command) {
+void Window::runTaskCommand(const QString &command, const QByteArray &input) {
     if (command.trimmed().isEmpty()) return;
     if (auto *dock = findChild<QDockWidget *>("TaskConsole")) { dock->show(); dock->raise(); }
-    console.directory = activeRoot;
-    if (!console.run(command)) statusBar()->showMessage(tr("A task is already running or the shell is unavailable."), 4000);
+    console.directory = activeRoot; console.environment = ProjectPreferences::environment(activeRoot); configureTaskLogDirectory();
+    if (!console.setInput(input) || !console.run(command)) statusBar()->showMessage(tr("A task is already running or the shell is unavailable."), 4000);
 }
 
 void Window::showGit() {

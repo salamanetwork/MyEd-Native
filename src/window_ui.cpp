@@ -167,6 +167,7 @@ Window::Window() : outline(this) {
             updateTitle();
             updateEditorStatus();
             refreshOutline();
+            refreshMarkdownContents();
             indexWorkspace();
         });
         tree.setModel(&model);
@@ -975,6 +976,9 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         auto *tools = menuBar()->addMenu(tr("&Tools"));
         addContentTools(file, edit, tools);
         addProjectTools(file, tools);
+        addDocumentTools(file, view, tools);
+        addTaskTools(tools);
+        addExtensionTools(tools);
         auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
         connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
             syntax->clear();
@@ -1059,6 +1063,8 @@ void Window::showAbout() {
             .arg(QCoreApplication::applicationVersion().toHtmlEscaped()));
         addPage(tr("Technology"), tr("<h3>Technology</h3><ul>"
             "<li>C++20 and Qt Widgets (Qt %1)</li>"
+            "<li>Qt GUI PDF writer and Qt Print Support</li>"
+            "<li>MyEd extension API v1 over JSON-lines and QProcess</li>"
             "<li>Windows ConPTY for integrated shell sessions</li>"
             "<li>Language Server Protocol for code navigation and completion</li>"
             "<li>CMake, GitHub Actions and Inno Setup</li>"
