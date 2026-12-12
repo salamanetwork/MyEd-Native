@@ -162,6 +162,9 @@ void Window::preferences() {
             form->addRow(box);
             return box;
         };
+        auto *snippetSuggestions = option(tr("Suggest snippets for the current language and cursor context"), "editor/snippetSuggestions", true);
+        auto *closeMarkup = option(tr("Close HTML/XML tags automatically"), "editor/closeMarkupTags", false);
+        auto *colorPreview = option(tr("Show CSS hex color swatches in the gutter"), "editor/cssColorPreview", true);
         auto *pairParens = option(tr("Close parentheses () automatically"), "editor/pairParens", false);
         auto *pairSquares = option(tr("Close square brackets [] automatically"), "editor/pairSquares", false);
         auto *pairBraces = option(tr("Close braces {} automatically"), "editor/pairBraces", false);
@@ -277,6 +280,9 @@ void Window::preferences() {
         settings.setValue("editor/historyLimit", historyLimit->value());
         settings.setValue("editor/indentWidth", indentSize->value());
         settings.setValue("editor/indentSpaces", indentSpaces->isChecked());
+        settings.setValue("editor/snippetSuggestions", snippetSuggestions->isChecked());
+        settings.setValue("editor/closeMarkupTags", closeMarkup->isChecked());
+        settings.setValue("editor/cssColorPreview", colorPreview->isChecked());
         settings.setValue("editor/pairParens", pairParens->isChecked());
         settings.setValue("editor/pairSquares", pairSquares->isChecked());
         settings.setValue("editor/pairBraces", pairBraces->isChecked());

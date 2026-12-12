@@ -127,22 +127,23 @@ public:
     void showSource(bool show) { editors->setVisible(show); }
     void replay(bool redo) { focusedDocument()->source->replay(redo, focusedEditor()); }
     const QString &savedContent() const { return savedText; }
-    bool hasFormatChanges() const { return lineEnding != savedLineEnding || utf8Bom != savedBom; }
+    bool hasFormatChanges() const { return lineEnding != savedLineEnding || utf8Bom != savedBom || encodingName != savedEncoding; }
     QString formatChanges() const {
         const auto ending = [](const QByteArray &value) {
             return value == "\r\n" ? QStringLiteral("CRLF") : value == "\r" ? QStringLiteral("CR") : QStringLiteral("LF");
         };
         return tr("File format: %1, %2 → %3, %4").arg(ending(savedLineEnding),
-            savedBom ? tr("UTF-8 with BOM") : tr("UTF-8"),
-            ending(lineEnding), utf8Bom ? tr("UTF-8 with BOM") : tr("UTF-8"));
+            savedEncoding + (savedBom ? tr(" with BOM") : QString()),
+            ending(lineEnding), encodingName + (utf8Bom ? tr(" with BOM") : QString()));
     }
     bool isDirty() const {
-        return source->toPlainText() != savedText || lineEnding != savedLineEnding || utf8Bom != savedBom;
+        return source->toPlainText() != savedText || lineEnding != savedLineEnding || utf8Bom != savedBom || encodingName != savedEncoding;
     }
     void markSaved() {
         savedText = source->toPlainText();
         savedLineEnding = lineEnding;
         savedBom = utf8Bom;
+        savedEncoding = encodingName;
     }
     void markRecovered() { savedText.clear(); }
     void record(const QString &event) {
@@ -161,12 +162,14 @@ public:
     QTimer recoveryTimer;
     QByteArray lineEnding = "\n";
     QByteArray diskFingerprint;
+    QString encodingName = "UTF-8";
     bool utf8Bom = false;
     Editor *source;
     QTextBrowser *preview;
 private:
     QString savedText;
     QByteArray savedLineEnding;
+    QString savedEncoding = "UTF-8";
     bool savedBom = false;
     QSplitter *editors;
     QPlainTextEdit *second = nullptr;

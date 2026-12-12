@@ -70,6 +70,33 @@ void Window::addDocument(const QString &path, const QString &text) {
             const auto found = projectSymbols.constFind(language);
             return found == projectSymbols.cend() ? QStringList() : found.value().values();
         };
+        doc->source->snippetSuggestions = [this, doc](Editor *editor) {
+            QMap<QString, QString> result;
+            const auto cursor = editor->textCursor();
+            const auto left = cursor.block().text().left(cursor.positionInBlock() - editor->completionPrefix().size());
+            // Avoid member access, strings on the current line, and comment lines.
+            if (left.endsWith('.') || left.endsWith("->") || left.endsWith("::") ||
+                left.trimmed().startsWith("//") || left.trimmed().startsWith('#') ||
+                left.count('"') % 2 || left.count('\'') % 2) return result;
+            QSettings settings;
+            QStringList keys{"snippets/global"};
+            if (!activeRoot.isEmpty()) keys.append(QStringLiteral("snippets/projects/%1")
+                .arg(QString::fromLatin1(activeRoot.toUtf8().toHex())));
+            for (const auto &key : keys) {
+                const auto entries = settings.value(key).toMap();
+                const auto scopes = settings.value(key + "/languages").toMap();
+                for (auto entry = entries.cbegin(); entry != entries.cend(); ++entry) {
+                    const auto language = scopes.value(entry.key()).toString();
+                    if (language.isEmpty() || language == doc->language) {
+                        auto body = entry.value().toString();
+                        body.replace("${FILE_NAME}", QFileInfo(doc->path).fileName());
+                        body.replace("${DATE}", QDate::currentDate().toString(Qt::ISODate));
+                        result.insert(entry.key(), body);
+                    }
+                }
+            }
+            return result;
+        };
         doc->source->inspectSymbol = [this, doc](Editor *editor, int position, bool jump, bool declaration) {
             if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
             QTextCursor target(editor->document());
@@ -175,7 +202,7 @@ void Window::updateEditorStatus() {
         editorStatus.setText(tr("%1   |   Ln %2, Col %3   |   %4 selected   |   %5   |   %6   |   %7 pt")
             .arg(doc->language).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1)
              .arg(qAbs(cursor.anchor() - cursor.position()))
-            .arg(doc->utf8Bom ? "UTF-8 BOM" : "UTF-8")
+            .arg(doc->encodingName + (doc->utf8Bom ? " BOM" : ""))
             .arg(doc->lineEnding == "\r\n" ? "CRLF" : doc->lineEnding == "\r" ? "CR" : "LF")
             .arg(doc->source->font().pointSize()));
     }
@@ -214,26 +241,29 @@ void Window::openFile(const QString &path, bool report) {
             return;
         }
         const auto bytes = file.readAll();
-        QStringDecoder decode(QStringDecoder::Utf8);
+        const auto encoding = QStringConverter::encodingForData(bytes).value_or(QStringConverter::Utf8);
+        QStringDecoder decode(encoding);
         const QString text = decode(bytes);
         if (decode.hasError() || text.contains(QChar::Null)) {
-            if (report) problem(tr("Only UTF-8 text files are supported by this build."));
+            if (report) problem(tr("Could not decode text. Use Text Encoding → Open File with Encoding, or the read-only Hex viewer."));
             return;
         }
         const auto index = tabs.count() == 1 && current()->path.isEmpty()
             && current()->source->document()->isEmpty() && !current()->isDirty() ? 0 : -1;
         if (index == 0) closeTab(index);
         addDocument(canonical, text);
-        current()->utf8Bom = bytes.startsWith("\xef\xbb\xbf");
-        if (bytes.contains("\r\n")) current()->lineEnding = "\r\n";
-        else if (bytes.contains('\r')) current()->lineEnding = "\r";
+        current()->encodingName = QString::fromLatin1(QStringConverter::nameForEncoding(encoding));
+        current()->utf8Bom = bytes.startsWith("\xef\xbb\xbf") || bytes.startsWith("\xff\xfe") ||
+            bytes.startsWith("\xfe\xff") || bytes.startsWith(QByteArray("\x00\x00\xfe\xff", 4));
+        if (text.contains("\r\n")) current()->lineEnding = "\r\n";
+        else if (text.contains('\r')) current()->lineEnding = "\r";
         current()->markSaved();
         current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     }
 
 bool Window::save(Document *doc, bool as) {
         auto path = doc->path;
-        if (as || path.isEmpty()) path = QFileDialog::getSaveFileName(this, tr("Save File"), path);
+        if (as || path.isEmpty()) path = QFileDialog::getSaveFileName(this, tr("Save File"), path.isEmpty() ? doc->property("suggestedFilename").toString() : path);
         if (path.isEmpty()) return false;
         const auto destination = QFileInfo(path).canonicalFilePath();
         for (int i = 0; i < tabs.count() && !destination.isEmpty(); ++i) {
@@ -270,9 +300,14 @@ bool Window::save(Document *doc, bool as) {
             }
         }
         QSaveFile file(path);
-        auto bytes = doc->source->toPlainText().toUtf8();
-        if (doc->lineEnding != "\n") bytes.replace("\n", doc->lineEnding);
-        if (doc->utf8Bom) bytes.prepend("\xef\xbb\xbf");
+        auto text = doc->source->toPlainText();
+        if (doc->lineEnding != "\n") text.replace("\n", QString::fromLatin1(doc->lineEnding));
+        const auto codec = doc->encodingName == "System" ? std::optional<QStringConverter::Encoding>(QStringConverter::System)
+            : QStringConverter::encodingForName(doc->encodingName.toUtf8());
+        if (!codec) { problem(tr("Unsupported output encoding.")); return false; }
+        QStringEncoder encoder(*codec, doc->utf8Bom ? QStringConverter::Flags(QStringConverter::Flag::WriteBom) : QStringConverter::Flags{});
+        const QByteArray bytes = encoder(text);
+        if (encoder.hasError()) { problem(tr("Some characters cannot be represented in this encoding. Choose UTF-8. Nothing was written.")); return false; }
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
             problem(file.errorString());
             return false;

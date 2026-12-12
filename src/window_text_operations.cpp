@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "text_operations.hpp"
 #include <QMenu>
 #include <QLineEdit>
 #include <QFileInfo>
@@ -53,21 +54,7 @@ void Window::addTextOperations(QMenu *edit) {
                     tr("Align Selected Lines"), tr("Separator"), QLineEdit::Normal, {}, &accepted);
                 if (!accepted || delimiter.isEmpty()) return;
                 change([delimiter](const QString &text) {
-                    auto lines = text.split('\n');
-                    qsizetype width = 0;
-                    for (const auto &line : lines) {
-                        const auto position = line.indexOf(delimiter);
-                        if (position >= 0) width = qMax(width, line.left(position).trimmed().size());
-                    }
-                    for (auto &line : lines) {
-                        const auto position = line.indexOf(delimiter);
-                        if (position < 0) continue;
-                        const auto left = line.left(position).trimmed();
-                        const auto indentation = line.left(line.indexOf(QRegularExpression("\\S")));
-                        line = indentation + left + QString(qMax<qsizetype>(1, width - left.size() + 1), ' ')
-                            + delimiter + line.mid(position + delimiter.size());
-                    }
-                    return lines.join('\n');
+                    return TextOperations::alignLines(text, delimiter);
                 });
             });
     }

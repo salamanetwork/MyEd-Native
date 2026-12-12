@@ -1,4 +1,7 @@
 #include "window.hpp"
+#include "text_operations.hpp"
+#include "content_tools.hpp"
+#include <QStringConverter>
 #include <QDockWidget>
 #include <QMenu>
 #include <QTextLayout>
@@ -163,6 +166,48 @@ int runSmokeTests(QApplication &app, Window &window) {
     QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
     QApplication::sendEvent(snippet.source, &tabKey);
     if (snippet.source->textCursor().selectedText() != "0") return 64;
+    if (TextOperations::sortLines("b\na\n") != "a\nb\n" ||
+        TextOperations::sortLines("b\na") != "a\nb" ||
+        TextOperations::sortLines("b\na\na\n", true) != "a\nb\n" ||
+        TextOperations::sortLines("a\nB\n", false, true, Qt::CaseInsensitive) != "B\na\n") return 65;
+    if (TextOperations::alignLines("    a=1\n  longer=2\n", "=") !=
+        "    a    =1\n  longer =2\n") return 66;
+    Document rectangle("rectangle.txt", "\talpha\n    bravo\nxy");
+    auto *rect = rectangle.source;
+    if (rect->visualColumn("\talpha", 1) != 4 || rect->offsetAtColumn("\talpha", 4, false) != 1 ||
+        rect->offsetAtColumn("\talpha", 2, false) != 0 ||
+        rect->offsetAtColumn("\talpha", 2, true) != 1) return 67;
+    auto selection = rect->textCursor();
+    selection.setPosition(1);
+    selection.setPosition(12, QTextCursor::KeepAnchor);
+    rect->setTextCursor(selection);
+    rect->splitSelectionCarets(true);
+    QApplication::sendEvent(rect, &typed);
+    if (rect->toPlainText() != "\txlpha\n    xravo\nxy") return 68;
+    rect->undo();
+    if (rect->toPlainText() != "\talpha\n    bravo\nxy") return 69;
+    QString decoded;
+    const auto originalString = QString::fromUtf8("Arabic عربي \" \n\t");
+    if (!ContentTools::decodeJsonString(ContentTools::jsonString(originalString), decoded) || decoded != originalString ||
+        ContentTools::decodeJsonString("123", decoded)) return 70;
+    QList<QStringList> csv; QString csvError;
+    const auto csvText = QString("a,b\n\"x,y\",\"line1\nline2\"\n");
+    if (!ContentTools::parseCsv(csvText, ',', csv, csvError) || csv.size() != 2 || csv.at(1).at(0) != "x,y" ||
+        ContentTools::writeCsv(csv, ',', true) != csvText || ContentTools::parseCsv("\"unclosed", ',', csv, csvError)) return 71;
+    if (ContentTools::expandHtml("ul>li.item*2") != "<ul><li class=\"item\"></li><li class=\"item\"></li></ul>" ||
+        !ContentTools::expandHtml("li*999999").isEmpty() || ContentTools::expandHtml("img") != "<img>") return 72;
+    const auto oldTags = QSettings().value("editor/closeMarkupTags");
+    QSettings().setValue("editor/closeMarkupTags", true);
+    Document markup("sample.xml", "<root"); markup.source->moveCursor(QTextCursor::End);
+    QKeyEvent angle(QEvent::KeyPress, Qt::Key_Greater, Qt::NoModifier, ">");
+    QApplication::sendEvent(markup.source, &angle);
+    if (oldTags.isValid()) QSettings().setValue("editor/closeMarkupTags", oldTags); else QSettings().remove("editor/closeMarkupTags");
+    if (markup.source->toPlainText() != "<root></root>" || markup.source->textCursor().position() != 6) return 73;
+    markup.source->undo();
+    if (markup.source->toPlainText() != "<root") return 74;
+    Document encoded("encoding.txt", "text"); encoded.encodingName = "UTF-16LE";
+    if (!encoded.isDirty() || !encoded.hasFormatChanges()) return 75;
+    encoded.markSaved(); if (encoded.isDirty()) return 76;
     Document history("history.txt", "");
     for (int i = 0; i < 25; ++i) history.source->insertPlainText("x");
     for (int i = 0; i < 25; ++i) history.source->undo();

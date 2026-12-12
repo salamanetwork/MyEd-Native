@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include "content_tools.hpp"
 #include "edit_history.hpp"
 #include <QPlainTextEdit>
 #include <QStandardItemModel>
@@ -101,8 +102,13 @@ public:
                     auto cursor = textCursor();
                     const auto prefix = completionPrefix();
                     cursor.setPosition(cursor.position() - prefix.size(), QTextCursor::KeepAnchor);
-                    cursor.insertText(word);
-                    setTextCursor(cursor);
+                    if (activeSnippetBodies.contains(word)) {
+                        setTextCursor(cursor);
+                        insertSnippet(activeSnippetBodies.value(word));
+                    } else {
+                        cursor.insertText(word);
+                        setTextCursor(cursor);
+                    }
                 });
         completionTimer.setSingleShot(true);
         completionTimer.setInterval(20);
@@ -123,6 +129,7 @@ public:
     void replay(bool forward, QPlainTextEdit *target = nullptr) {
         if (isReadOnly()) return;
         extraCarets.clear();
+        snippetStops.clear();
         const auto cursor = history.apply(forward);
         if (!cursor.isNull()) (target ? target : this)->setTextCursor(cursor);
     }
@@ -171,13 +178,14 @@ public:
         auto first = document()->findBlock(firstPosition);
         auto last = document()->findBlock(lastPosition);
         if (!first.isValid() || !last.isValid()) return;
-        const int from = firstPosition - first.position(), to = lastPosition - last.position();
+        const int from = rectangle ? visualColumn(first.text(), firstPosition - first.position()) : 0;
+        const int to = rectangle ? visualColumn(last.text(), lastPosition - last.position()) : 0;
         QList<QTextCursor> cursors;
         for (auto block = first; block.isValid(); block = block.next()) {
             QTextCursor caret(document());
             if (rectangle) {
-                caret.setPosition(block.position() + qMin(qMin(from, to), block.length() - 1));
-                caret.setPosition(block.position() + qMin(qMax(from, to), block.length() - 1), QTextCursor::KeepAnchor);
+                caret.setPosition(block.position() + offsetAtColumn(block.text(), qMin(from, to), false));
+                caret.setPosition(block.position() + offsetAtColumn(block.text(), qMax(from, to), true), QTextCursor::KeepAnchor);
             } else {
                 caret.setPosition(qMax(firstPosition, block.position()));
                 caret.setPosition(qMin(lastPosition, block.position() + block.length() - 1), QTextCursor::KeepAnchor);
@@ -189,6 +197,23 @@ public:
         setTextCursor(cursors.takeFirst());
         extraCarets = cursors;
         markLine();
+    }
+
+    int visualColumn(const QString &text, int offset) const {
+        int column = 0;
+        for (int i = 0; i < qMin(offset, int(text.size())); ++i)
+            column += text.at(i) == '\t' ? indentWidth - column % indentWidth : 1;
+        return column;
+    }
+    int offsetAtColumn(const QString &text, int target, bool roundUp) const {
+        int column = 0;
+        for (int i = 0; i < text.size(); ++i) {
+            if (column >= target) return i;
+            const int next = column + (text.at(i) == '\t' ? indentWidth - column % indentWidth : 1);
+            if (next > target) return roundUp ? i + 1 : i;
+            column = next;
+        }
+        return int(text.size());
     }
 
     void insertSnippet(const QString &source) {
@@ -285,6 +310,11 @@ public:
         const auto prefix = completionPrefix();
         const QSettings options;
         auto words = server;
+        activeSnippetBodies.clear();
+        if (snippetSuggestions && options.value("editor/snippetSuggestions", true).toBool()) {
+            activeSnippetBodies = snippetSuggestions(this);
+            words += activeSnippetBodies.keys();
+        }
         const auto cursor = textCursor();
         const auto left = cursor.block().text().left(cursor.positionInBlock() - prefix.size());
         const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
@@ -306,7 +336,7 @@ public:
         QStringList matched;
         QSet<QString> seen;
         for (const auto &word : words) {
-            if (word == prefix || !word.startsWith(prefix, Qt::CaseInsensitive) || seen.contains(word)) continue;
+            if ((word == prefix && !activeSnippetBodies.contains(word)) || !word.startsWith(prefix, Qt::CaseInsensitive) || seen.contains(word)) continue;
             seen.insert(word);
             matched.append(word);
             if (matched.size() == 100) break;
@@ -315,7 +345,7 @@ public:
         suggestions.clear();
         for (const auto &word : words) {
             const auto item = completionItems.value(word);
-            const auto label = item.value("label").toString().trimmed();
+            const auto label = activeSnippetBodies.contains(word) ? word + "  ·  Snippet" : item.value("label").toString().trimmed();
             const auto detail = item.value("detail").toString().trimmed();
             auto *row = new QStandardItem(label.isEmpty() ? word : label);
             if (!detail.isEmpty() && !row->text().contains(detail) && !detail.contains('\n'))
@@ -366,6 +396,7 @@ public:
 
     std::function<void(Editor *)> semanticCompletion;
     std::function<QStringList(const QString &)> workspaceCompletions;
+    std::function<QMap<QString, QString>(Editor *)> snippetSuggestions;
 
     void setMinimapVisible(bool visible) {
         minimap.setVisible(visible);
@@ -406,6 +437,7 @@ protected:
     }
     void mousePressEvent(QMouseEvent *event) override {
         rectangleDragging = false;
+        snippetStops.clear();
         updateHover(event->position().toPoint(), event->modifiers());
         if (event->button() == Qt::LeftButton &&
             event->modifiers() == (Qt::AltModifier | Qt::ShiftModifier)) {
@@ -591,6 +623,31 @@ protected:
             return;
         }
         const auto modifiers = event->modifiers();
+        if (!isReadOnly() && event->text() == ">" && (modifiers == Qt::NoModifier || modifiers == Qt::ShiftModifier) &&
+            (editorLanguage == "HTML" || editorLanguage == "XML") &&
+            QSettings().value("editor/closeMarkupTags", false).toBool()) {
+            auto cursor = textCursor();
+            QTextCursor before(document());
+            before.setPosition(qMax(0, cursor.position() - 2048));
+            before.setPosition(cursor.position(), QTextCursor::KeepAnchor);
+            const auto text = before.selectedText();
+            const auto tag = QRegularExpression(R"(<([A-Za-z_][\w:.-]*)\b(?:"[^"]*"|'[^']*'|[^'"<>])*$)").match(text);
+            if (!cursor.hasSelection() && tag.hasMatch() && !text.endsWith('/') &&
+                !(editorLanguage == "HTML" && ContentTools::voidTag(tag.captured(1))) &&
+                text.lastIndexOf("<!--") <= text.lastIndexOf("-->")) {
+                const auto closing = "</" + tag.captured(1) + ">";
+                QTextCursor after = cursor;
+                after.setPosition(qMin(document()->characterCount() - 1, cursor.position() + int(closing.size())), QTextCursor::KeepAnchor);
+                const bool alreadyClosed = after.selectedText() == closing;
+                cursor.beginEditBlock();
+                cursor.insertText(">");
+                const int middle = cursor.position();
+                if (!alreadyClosed) cursor.insertText(closing);
+                cursor.endEditBlock();
+                cursor.setPosition(middle); setTextCursor(cursor);
+                return;
+            }
+        }
         if (!isReadOnly() && (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier
             && event->text().size() == 1 && typeDelimiter(event->text().at(0))) {
             completion.popup()->hide();
@@ -674,6 +731,7 @@ private:
         setTextCursor(unique.takeFirst());
         extraCarets = unique;
     }
+    QMap<QString, QString> activeSnippetBodies;
     QList<QTextCursor> snippetStops;
     int snippetStop = 0;
     EditHistory history;
@@ -951,12 +1009,20 @@ private:
         QPainter painter(target);
         painter.fillRect(target->rect(), palette().alternateBase());
         painter.setFont(font());
+        const bool colors = QSettings().value("editor/cssColorPreview", true).toBool() &&
+            (editorLanguage == "CSS" || editorLanguage == "HTML");
+        static const QRegularExpression colorPattern("#[0-9a-fA-F]{6}\\b|#[0-9a-fA-F]{3}\\b");
         auto block = firstVisibleBlock();
         while (block.isValid()) {
             const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
             if (bounds.top() > target->height()) break;
             if (block.isVisible()) {
                 const bool active = block.blockNumber() == textCursor().blockNumber();
+                if (colors) {
+                    const auto match = colorPattern.match(block.text());
+                    const QColor color(match.captured());
+                    if (color.isValid()) painter.fillRect(1, int(bounds.top()) + 3, 8, qMax(8, fontMetrics().height() - 6), color);
+                }
                 painter.setPen(palette().color(active ? QPalette::Text : QPalette::PlaceholderText));
                 painter.drawText(0, int(bounds.top()), target->width() - 6, fontMetrics().height(),
                                  Qt::AlignRight, QString::number(block.blockNumber() + 1));

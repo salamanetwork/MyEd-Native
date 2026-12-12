@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include <QMenu>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QVBoxLayout>
@@ -21,6 +22,7 @@ void Window::snippetLibrary(bool project) {
     if (project && activeRoot.isEmpty()) { problem(tr("Open a project or folder first.")); return; }
     QSettings settings;
     auto entries = settings.value(key).toMap();
+    auto languages = settings.value(key + "/languages").toMap();
     QDialog dialog(this);
     dialog.setWindowTitle(project ? tr("Project Snippets") : tr("Snippets"));
     dialog.resize(680, 490);
@@ -30,6 +32,11 @@ void Window::snippetLibrary(bool project) {
     auto *name = new QLineEdit(&dialog);
     name->setPlaceholderText(tr("Snippet name"));
     layout->addWidget(name);
+    auto *language = new QComboBox(&dialog);
+    language->addItem(tr("All languages"), "");
+    QStringList kinds{"C/C++", "Java", "JavaScript", "TypeScript", "Python", "PHP", "Rust", "Ruby", "Perl", "Go", "HTML", "XML", "CSS", "JSON", "Markdown", "Text"};
+    for (const auto &kind : kinds) language->addItem(kind, kind);
+    layout->addWidget(language);
     auto *body = new QPlainTextEdit(&dialog);
     body->setFont(codeFont());
     body->setPlaceholderText(tr("Use ${1:placeholder}, ${2:next}, ${0}, ${FILE_NAME}, ${DATE}"));
@@ -58,6 +65,7 @@ void Window::snippetLibrary(bool project) {
     reload();
     connect(list, &QListWidget::currentTextChanged, &dialog, [&](const QString &selected) {
         name->setText(selected);
+        language->setCurrentIndex(qMax(0, language->findData(languages.value(selected).toString())));
         body->setPlainText(entries.value(selected).toString());
     });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
@@ -71,11 +79,15 @@ void Window::snippetLibrary(bool project) {
         const auto title = name->text().trimmed();
         if (title.isEmpty() || body->toPlainText().size() > 65536) return;
         entries.insert(title, body->toPlainText());
+        languages.insert(title, language->currentData());
+        settings.setValue(key + "/languages", languages);
         settings.setValue(key, entries);
         reload();
     });
     connect(remove, &QPushButton::clicked, &dialog, [&] {
         if (!list->currentItem()) return;
+        languages.remove(list->currentItem()->text());
+        settings.setValue(key + "/languages", languages);
         entries.remove(list->currentItem()->text());
         settings.setValue(key, entries);
         reload();
@@ -94,7 +106,9 @@ void Window::snippetLibrary(bool project) {
         const auto path = QFileDialog::getSaveFileName(&dialog, tr("Export Snippets"), "MyEd-snippets.json");
         if (path.isEmpty()) return;
         QSaveFile file(path);
-        const auto bytes = QJsonDocument(QJsonObject::fromVariantMap(entries)).toJson();
+        const auto bytes = QJsonDocument(QJsonObject{{"schemaVersion", 2},
+            {"snippets", QJsonObject::fromVariantMap(entries)},
+            {"languages", QJsonObject::fromVariantMap(languages)}}).toJson();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) problem(file.errorString());
     });
     connect(import, &QPushButton::clicked, &dialog, [&] {
@@ -104,12 +118,25 @@ void Window::snippetLibrary(bool project) {
         if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024) { problem(tr("Could not read snippets.")); return; }
         const auto object = QJsonDocument::fromJson(file.readAll());
         if (!object.isObject()) { problem(tr("Expected a JSON object of snippet names and bodies.")); return; }
-        const auto imported = object.object().toVariantMap();
+        const bool versioned = object.object().value("schemaVersion").isDouble();
+        if (versioned && (object.object().value("schemaVersion").toInt() != 2 ||
+            !object.object().value("snippets").isObject() || !object.object().value("languages").isObject())) {
+            problem(tr("Unsupported snippet schema.")); return;
+        }
+        const auto imported = (versioned ? object.object().value("snippets").toObject() : object.object()).toVariantMap();
+        const auto importedLanguages = object.object().value("languages").toObject().toVariantMap();
+        for (auto entry = importedLanguages.cbegin(); entry != importedLanguages.cend(); ++entry) {
+            if (entry.value().metaType().id() != QMetaType::QString) { problem(tr("Invalid snippet language.")); return; }
+        }
         for (auto entry = imported.cbegin(); entry != imported.cend(); ++entry) {
             if (entry.key().trimmed().isEmpty() || entry.value().metaType().id() != QMetaType::QString ||
                 entry.value().toString().size() > 65536) { problem(tr("Invalid snippet entry.")); return; }
         }
-        for (auto entry = imported.cbegin(); entry != imported.cend(); ++entry) entries.insert(entry.key(), entry.value());
+        for (auto entry = imported.cbegin(); entry != imported.cend(); ++entry) {
+            entries.insert(entry.key(), entry.value());
+            if (versioned) languages.insert(entry.key(), importedLanguages.value(entry.key()).toString());
+        }
+        settings.setValue(key + "/languages", languages);
         settings.setValue(key, entries);
         reload();
     });

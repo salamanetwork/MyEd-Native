@@ -127,6 +127,13 @@ private:
     void configureShortcuts(bool interactive);
     void snippetLibrary(bool project);
     void addTextOperations(QMenu *edit);
+    void addContentTools(QMenu *file, QMenu *edit, QMenu *tools);
+    void addDataTools(QMenu *file, QMenu *edit, QMenu *tools);
+    void addFileInspectionTools(QMenu *file, QMenu *tools);
+    void renameMarkupTag();
+    void previewCsv();
+    void openCsv();
+    void inspectArchive();
     void addEditingTools(QMenu *file, QMenu *edit, QMenu *view);
     void addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, QMenu *terminalMenu);
     OutlineClient outline;

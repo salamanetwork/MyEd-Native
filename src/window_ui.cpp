@@ -967,6 +967,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             if (current()) current()->source->setLineWrapMode(enabled ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
         });
         auto *tools = menuBar()->addMenu(tr("&Tools"));
+        addContentTools(file, edit, tools);
         auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
         connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
             syntax->clear();
@@ -995,7 +996,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
                 }
             });
         }
-        auto *bom = tools->addAction(tr("UTF-8 Byte Order Mark"));
+        auto *bom = tools->addAction(tr("Unicode Byte Order Mark"));
         bom->setCheckable(true);
         connect(tools, &QMenu::aboutToShow, this, [this, bom] {
             const QSignalBlocker blocker(bom);

@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "text_operations.hpp"
 #include <QAction>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -95,20 +96,21 @@ void Window::addEditingTools(QMenu *file, QMenu *edit, QMenu *view) {
         });
     }
     auto *sort = lines->addMenu(tr("Sort Selected Lines"));
-    sort->addAction(tr("Ascending"), this, [this] {
-        transformSelection([](QString text) {
-            auto lines = text.split('\n');
-            std::sort(lines.begin(), lines.end());
-            return lines.join('\n');
-        });
-    });
+    for (const bool descending : {false, true}) {
+        for (const bool insensitive : {false, true}) {
+            const auto title = descending
+                ? (insensitive ? tr("Descending, Ignore Case") : tr("Descending"))
+                : (insensitive ? tr("Ascending, Ignore Case") : tr("Ascending"));
+            sort->addAction(title, this, [this, descending, insensitive] {
+                transformSelection([=](const QString &text) {
+                    return TextOperations::sortLines(text, false, descending,
+                        insensitive ? Qt::CaseInsensitive : Qt::CaseSensitive);
+                });
+            });
+        }
+    }
     sort->addAction(tr("Ascending and Remove Duplicates"), this, [this] {
-        transformSelection([](QString text) {
-            auto lines = text.split('\n');
-            std::sort(lines.begin(), lines.end());
-            lines.removeDuplicates();
-            return lines.join('\n');
-        });
+        transformSelection([](const QString &text) { return TextOperations::sortLines(text, true); });
     });
     lines->addAction(tr("Remove Duplicate Selected Lines"), this, [this] {
         transformSelection([](QString text) {
