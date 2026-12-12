@@ -1,10 +1,12 @@
 #pragma once
 #include "outline_client.hpp"
 #include <QPointer>
+#include <QMap>
+#include <QCryptographicHash>
 
 struct ServerPreset { QString key, command; };
-inline QMap<QString, ServerPreset> languageServerPresets() {
-    return {{"C/C++", {"clangd", "clangd --background-index"}},
+inline const QMap<QString, ServerPreset> &languageServerPresets() {
+    static const QMap<QString, ServerPreset> presets = {{"C/C++", {"clangd", "clangd --background-index"}},
         {"Python", {"pylsp", "pylsp"}}, {"PHP", {"intelephense", "intelephense --stdio"}},
         {"Perl", {"perlnavigator", "perlnavigator --stdio"}},
         {"HTML", {"html", "vscode-html-language-server --stdio"}},
@@ -18,6 +20,7 @@ inline QMap<QString, ServerPreset> languageServerPresets() {
         {"Java", {"java", "jdtls"}}, {"Ruby", {"ruby", "ruby-lsp"}},
         {"Lua", {"lua", "lua-language-server"}}, {"Bash", {"bash", "bash-language-server start"}},
         {"YAML", {"yaml", "yaml-language-server --stdio"}}, {"XML", {"xml", ""}}};
+    return presets;
 }
 
 // One independent LSP transport per server profile and project root. Switching
@@ -39,7 +42,12 @@ public:
             client = new OutlineClient(this); sessions.insert(identity, client);
             const auto live = [this, client] { return active == client; };
             client->symbols = [this, live](const QJsonArray &v) { if (live()) symbols(v); };
-            client->diagnostics = [this, live](const QJsonArray &v) { if (live()) diagnostics(v); };
+            client->diagnostics = [this, client, live](const QJsonArray &v) {
+                auto &cache = diagnosticCache[client];
+                if (cache.size() >= 128 && !cache.contains(client->documentUri())) cache.erase(cache.begin());
+                cache.insert(client->documentUri(), {QCryptographicHash::hash(client->documentSource().toUtf8(), QCryptographicHash::Sha256), v});
+                if (live()) diagnostics(v);
+            };
             client->references = [this, live](const QJsonArray &v) { if (live()) references(v); };
             client->rename = [this, live](const QJsonObject &v) { if (live()) rename(v); };
             client->definition = [this, live](const QJsonValue &v) { if (live()) definition(v); };
@@ -51,10 +59,20 @@ public:
         active = client;
         const auto command = program + '\n' + args.join('\n');
         if (!client->running() || commands.value(identity) != command) {
+            diagnosticCache.remove(client);
             commands.insert(identity, command); client->start(program, args, root);
         }
     }
     void stop() { if (active) active->stop(); }
+    void stopProfile(const QString &key) {
+        for (auto i = sessions.cbegin(); i != sessions.cend(); ++i) if (i.key().section('\n', 0, 0) == key) i.value()->stop();
+    }
+    void restoreDiagnostics() {
+        if (!active) { diagnostics({}); return; }
+        const auto cache = diagnosticCache.value(active).value(active->documentUri());
+        if (cache.fingerprint == QCryptographicHash::hash(active->documentSource().toUtf8(), QCryptographicHash::Sha256)) diagnostics(cache.entries);
+        else diagnostics({});
+    }
     void stopAll() { for (auto *client : sessions) client->stop(); }
     bool running() const { return active && active->running(); }
     qint64 activeProcessId() const { return active ? active->processId() : 0; }
@@ -79,6 +97,8 @@ public:
     std::function<void(quint64, const QJsonObject &)> signature = [](quint64, const QJsonObject &) {};
     std::function<void(const QString &)> status = [](const QString &) {};
 private:
+    struct CachedDiagnostics { QByteArray fingerprint; QJsonArray entries; };
+    QHash<OutlineClient *, QHash<QString, CachedDiagnostics>> diagnosticCache;
     QHash<QString, OutlineClient *> sessions;
     QHash<QString, QString> commands;
     QPointer<OutlineClient> active;

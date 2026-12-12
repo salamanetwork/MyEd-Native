@@ -27,6 +27,8 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 
+static QHash<QString, qint64> &serverLookupTimes() { static QHash<QString, qint64> times; return times; }
+
 void Window::requestSignature(bool explicitRequest) {
         auto *doc = current();
         if (!doc) return;
@@ -78,7 +80,7 @@ void Window::startLanguageServer(bool interactive) {
         }
         const auto key = serverKey(doc);
         if (outline.select(key, serverRoot(doc))) { outlineKind = key; refreshOutline(); return; }
-        static QHash<QString, qint64> lastLookup;
+        auto &lastLookup = serverLookupTimes();
         const auto lookupKey = key + '\n' + serverRoot(doc);
         const auto now = QDateTime::currentMSecsSinceEpoch();
         if (!interactive && now - lastLookup.value(lookupKey) < 10000) return;
@@ -116,7 +118,7 @@ void Window::startLanguageServer(bool interactive) {
                 tr("MyEd could not locate %1. Browse to the installed executable?").arg(key)) != QMessageBox::Yes) return;
             program = QFileDialog::getOpenFileName(this, tr("Select %1 executable").arg(key));
             if (program.isEmpty()) return;
-            QSettings().setValue("lsp/" + key, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(program)));
+            QSettings().setValue("lsp/" + key, QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(program)) + (args.isEmpty() ? QString() : " " + args.join(' ')));
         }
         const auto root = serverRoot(doc);
         if (key == "clangd" && QFileInfo(QDir(root).filePath("build/compile_commands.json")).isFile()
@@ -152,14 +154,17 @@ void Window::configureServer() {
     if (!accepted || language.isEmpty()) return;
     const auto preset = presets.value(language);
     const auto custom = syntaxDefinitions().value(language);
-    const auto key = !preset.key.isEmpty() ? preset.key : "syntax-" + (custom.id.isEmpty() ? language.toLower() : custom.id);
+    const auto key = !custom.id.isEmpty() ? "syntax-" + custom.id : !preset.key.isEmpty() ? preset.key : "syntax-" + language.toLower();
     QSettings settings;
     const auto command = QInputDialog::getText(this, tr("Language Server Command"),
         tr("Executable and arguments for %1. Quote paths containing spaces.\nAn empty value uses the preset, when available.").arg(language),
         QLineEdit::Normal, settings.value("lsp/" + key, preset.command).toString(), &accepted);
     if (accepted) {
         settings.setValue("lsp/" + key, command.trimmed());
-        if (current() && serverKey(current()) == key) { outline.stop(); startLanguageServer(false); }
+        outline.stopProfile(key);
+        auto &times = serverLookupTimes();
+        for (auto i = times.begin(); i != times.end();) { if (i.key().startsWith(key + '\n')) i = times.erase(i); else ++i; }
+        if (current() && serverKey(current()) == key) startLanguageServer(false);
     }
 }
 
@@ -176,6 +181,7 @@ void Window::refreshOutline(bool clear) {
             return;
         }
         outline.update(doc->path, languageId(doc), doc->source->toPlainText());
+        if (clear) outline.restoreDiagnostics();
     }
 
 void Window::renderSymbols(const QJsonArray &values) {

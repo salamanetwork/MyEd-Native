@@ -80,7 +80,10 @@ void Window::moveLinkedFile() {
                 }
                 for (int i = 0; i < tabs.count(); ++i) {
                     auto *doc = static_cast<Document *>(tabs.widget(i));
-                    if (doc->path == oldPath) doc->path = newPath;
+                    if (doc->path == oldPath) {
+                        doc->path = newPath; doc->setLanguage(Document::detect(newPath));
+                        doc->preview->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(newPath).absolutePath() + '/'));
+                    }
                     for (const auto &entry : writes) if (doc->path == entry.path) doc->source->setPlainText(QString::fromUtf8(entry.after));
                     if (doc == document || std::any_of(writes.cbegin(), writes.cend(), [doc](const auto &entry) { return doc->path == entry.path; })) {
                         doc->diskFingerprint = ProjectOperations::digest(doc->path); doc->markSaved(); label(doc);
@@ -127,7 +130,11 @@ void Window::batchRenameFiles() {
     }
     for (int i = 0; i < tabs.count(); ++i) {
         auto *doc = static_cast<Document *>(tabs.widget(i));
-        for (const auto &entry : applied) if (doc->path == entry.first) { doc->path = entry.second; label(doc); }
+        for (const auto &entry : applied) if (doc->path == entry.first) {
+                doc->path = entry.second; doc->setLanguage(Document::detect(entry.second));
+                doc->preview->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(entry.second).absolutePath() + '/'));
+                label(doc);
+            }
     }
     indexWorkspace();
 }

@@ -153,6 +153,8 @@ public:
         openSources.clear();
         openVersions.clear();
     }
+    const QString &documentUri() const { return currentUri; }
+    const QString &documentSource() const { return source; }
     qint64 processId() const { return process.processId(); }
     bool running() const { return process.state() != QProcess::NotRunning; }
     void update(const QString &file, const QString &kind, const QString &text) {
