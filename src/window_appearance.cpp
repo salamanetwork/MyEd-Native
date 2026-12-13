@@ -61,6 +61,13 @@ void Window::applyAppearance() {
             for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText, QPalette::PlaceholderText}) palette.setColor(role, text);
             palette.setColor(QPalette::Highlight, text); palette.setColor(QPalette::HighlightedText, base);
         }
+        if(settings.value("ui/customPalette",false).toBool()){
+            palette.setColor(QPalette::Window,settings.value("ui/windowColor",palette.color(QPalette::Window)).value<QColor>());
+            palette.setColor(QPalette::Base,settings.value("ui/baseColor",palette.color(QPalette::Base)).value<QColor>());
+            palette.setColor(QPalette::Button,settings.value("ui/buttonColor",palette.color(QPalette::Button)).value<QColor>());
+            for(auto role:{QPalette::Text,QPalette::WindowText,QPalette::ButtonText})palette.setColor(role,settings.value("ui/textColor",palette.color(role)).value<QColor>());
+            palette.setColor(QPalette::Highlight,settings.value("ui/accentColor",palette.color(QPalette::Highlight)).value<QColor>());
+        }
         qApp->setCursorFlashTime(qBound(0, settings.value("editor/caretBlink", 1000).toInt(), 3000));
         palette.setColor(QPalette::ToolTipBase, palette.color(QPalette::Window));
         palette.setColor(QPalette::Disabled, QPalette::Text,
@@ -92,6 +99,7 @@ void Window::applyAppearance() {
             editor->refreshSyntax();
             applyProjectEditorSettings(static_cast<Document *>(tabs.widget(tab)));
             static_cast<Document *>(tabs.widget(tab))->syncViewFonts();
+            applyLanguageAppearance(static_cast<Document *>(tabs.widget(tab)));
         }
     }
 
@@ -124,6 +132,7 @@ void Window::preferences() {
         dialog.setWindowTitle(tr("MyEd Preferences"));
         dialog.resize(650, 640);
         auto *layout = new QVBoxLayout(&dialog);
+        auto *advanced = new QPushButton(tr("Search All Registered Settings / Profiles…"),&dialog);layout->addWidget(advanced);connect(advanced,&QPushButton::clicked,&dialog,[this]{settingsCenter();});
         auto *categories = new QTabWidget(&dialog);
         layout->addWidget(categories);
         const auto makePage = [categories](const QString &name) {

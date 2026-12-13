@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "index_process.hpp"
 #include "project_preferences.hpp"
 #include "recovery_store.hpp"
 
@@ -291,6 +292,8 @@ void Window::openFile(const QString &path, bool report) {
                 QMessageBox box(QMessageBox::Question, tr("File Already Open"), tr("This file is open in another MyEd window."), QMessageBox::NoButton, this); auto *focus = box.addButton(tr("Focus Existing Window"), QMessageBox::AcceptRole); auto *independent = box.addButton(tr("Open Independently"), QMessageBox::ActionRole); box.addButton(QMessageBox::Cancel); box.exec(); if (box.clickedButton() == focus) { window->tabs.setCurrentWidget(peer); window->show(); window->raise(); window->activateWindow(); return; } if (box.clickedButton() != independent) return;
             }
         }
+        qint64 openBytes=0;for(int i=0;i<tabs.count();++i)openBytes+=static_cast<Document *>(tabs.widget(i))->source->document()->characterCount()*qint64(4);
+        if(openBytes+info.size()*4>qBound(32,QSettings().value("files/openBudgetMiB",256).toInt(),4096)*qint64(1024*1024)){if(report)problem(tr("Open-file memory budget reached. Close files or increase the budget in Settings Center."));return;}
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly) || file.size() > 8 * 1024 * 1024) {
             if (report) problem(tr("Could not read file, or it exceeds 8 MiB: %1").arg(path));
@@ -319,6 +322,7 @@ void Window::openFile(const QString &path, bool report) {
         current()->markSaved();
         current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
         restoreEditorState(current());
+        applyLanguageAppearance(current());
     }
 
 bool Window::save(Document *doc, bool as) {
@@ -501,7 +505,7 @@ void Window::setMode(bool source, bool preview) {
 Window::~Window() {
     stopExtensions();
     if (indexCancel) indexCancel->store(true);
-    if (indexJob.valid()) indexJob.wait();
+    delete indexService;indexService=nullptr;
     for (int i = 0; i < tabs.count(); ++i)
         static_cast<Document *>(tabs.widget(i))->closeCodeSplit();
 }

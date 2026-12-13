@@ -436,7 +436,7 @@ public:
     void refreshSyntax() {
         const bool contrast = QSettings().value("preferences/highContrast", false).toBool();
         highlighter->setDocument(contrast ? nullptr : document());
-        if (!contrast) highlighter->rehighlight();
+        if (!contrast) {highlighter->refreshColors();highlighter->rehighlight();}
         markLine();
     }
 
@@ -523,6 +523,7 @@ protected:
 
     void paintEvent(QPaintEvent *event) override {
         QPlainTextEdit::paintEvent(event);
+        if(hasFocus()&&QSettings().value("editor/focusIndicator",true).toBool()){QPainter focus(viewport());focus.setPen(QPen(palette().color(QPalette::Highlight),2));focus.drawRect(viewport()->rect().adjusted(1,1,-2,-2));}
         if (stickyScope || !inlayLabels.isEmpty()) {
             QPainter painter(viewport());
             if (stickyScope) {

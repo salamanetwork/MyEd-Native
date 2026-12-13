@@ -267,3 +267,36 @@ See docs/BATCH_151_250_AR.md for limits and manual acceptance checks.
 248. Background filesystem watching
 249. Reparse changed files only
 250. Persistent per-root indexes
+
+## 251–275: development 0.6.1
+
+Implementation and automated validation tracked in FEATURE_STATUS.md.
+
+251. Separate indexing worker process
+252. Pause and resume indexing
+253. Index and open-file memory budgets
+254. Index progress and errors panel
+255. Detect and review generated folder exclusions
+256. Optional cycle-safe symlink traversal
+257. Explorer file sizes and sorting
+258. Workspace favorites
+259. Recycle bin deletion without permanent fallback
+260. Move destination and conflict preview
+261. Search registered settings
+262. Show modified settings only
+263. Reset setting or section
+264. Import/export settings with diff preview
+265. Named settings profiles
+266. Live theme editor
+267. Syntax token category colors
+268. Per-language font spacing and wrapping
+269. Focused editor and panel indicator
+270. Optional editor focus mode
+271. Recent commands
+272. Pinned commands
+273. Disabled command explanation
+274. Shortcut conflict listing
+275. Two-step keyboard shortcuts
+
+## Next batch
+276–300 remain planned; they are not included in 0.6.1.

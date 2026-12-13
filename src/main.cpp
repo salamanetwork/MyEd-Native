@@ -1,3 +1,4 @@
+#include "index_process.hpp"
 #include "window.hpp"
 #include "version.hpp"
 #include <QIcon>
@@ -12,6 +13,7 @@ int runMockDebugAdapter();
 int runSmokeTests(QApplication &app, Window &window);
 
 int main(int argc, char **argv) {
+    if(argc==3 && QByteArray(argv[1])=="--index-worker"){QCoreApplication worker(argc,argv);return runIndexWorker(QString::fromLocal8Bit(argv[2]));}
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("MyEd Native"));
     app.setApplicationVersion(QStringLiteral(MYED_VERSION));

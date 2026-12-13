@@ -1030,6 +1030,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             updateEditorStatus();
         });
         auto *settings = menuBar()->addMenu(tr("&Settings"));
+        addNextBatchTools(settings,tools);
         settings->addAction(tr("Preferences…"), this, [this] { preferences(); });
         settings->addAction(tr("Keyboard Shortcuts…"), this, [this] { configureShortcuts(true); });
         menuBarToggle = settings->addAction(tr("Show Menu Bar"));
@@ -1461,6 +1462,7 @@ void Window::configureShortcuts(bool interactive) {
     };
     for (const auto &command : commands) {
         auto *action = command.action;
+        if(!action->property("myedRecentTracked").toBool()){action->setProperty("myedRecentTracked",true);connect(action,&QAction::triggered,this,[key=command.key]{auto list=QSettings().value("commands/recent").toStringList();list.removeAll(key);list.prepend(key);QSettings().setValue("commands/recent",list.mid(0,30));});}
         if (!action->property("myedDefaultShortcuts").isValid()) {
             QStringList defaults;
             for (const auto &key : action->shortcuts()) defaults.append(key.toString(QKeySequence::PortableText));
@@ -1478,11 +1480,13 @@ void Window::configureShortcuts(bool interactive) {
     filter->setPlaceholderText(tr("Filter commands or shortcuts…"));
     layout->addWidget(filter);
     auto *rows = new QTreeWidget(&dialog);
-    rows->setHeaderLabels({tr("Command"), tr("Shortcut")});
+    rows->setHeaderLabels({tr("Command"), tr("Shortcut"),tr("Conflicts")});
     rows->setRootIsDecorated(false);
     rows->setColumnWidth(0, 470);
     layout->addWidget(rows);
     auto *editor = new QKeySequenceEdit(&dialog);
+    editor->setMaximumSequenceLength(2);
+    editor->setToolTip(tr("One or two steps, for example Ctrl+K, Ctrl+C. Prefix conflicts are rejected."));
     layout->addWidget(editor);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     auto *assign = buttons->addButton(tr("Assign"), QDialogButtonBox::ActionRole);
@@ -1505,6 +1509,8 @@ void Window::configureShortcuts(bool interactive) {
         for (int i = 0; i < rows->topLevelItemCount(); ++i) {
             auto *row = rows->topLevelItem(i);
             row->setText(1, keysFor(commands.at(i)).join(", "));
+            QStringList conflicts;for(int j=0;j<commands.size();++j)if(i!=j)for(const auto &a:keysFor(commands.at(i)))for(const auto &b:keysFor(commands.at(j))){const auto x=sequence(a),y=sequence(b);if(!x.isEmpty()&&!y.isEmpty()&&(x.matches(y)!=QKeySequence::NoMatch||y.matches(x)!=QKeySequence::NoMatch))conflicts.append(commands.at(j).key);}conflicts.removeDuplicates();row->setText(2,conflicts.join("; "));
+
             row->setHidden(!row->text(0).contains(filter->text(), Qt::CaseInsensitive) &&
                 !row->text(1).contains(filter->text(), Qt::CaseInsensitive));
         }
@@ -1518,6 +1524,7 @@ void Window::configureShortcuts(bool interactive) {
         const auto *row = rows->currentItem();
         if (!row) return;
         const auto &command = commands.at(row->data(0, Qt::UserRole).toInt());
+        if(key.count()>2){problem(tr("Use at most two shortcut steps."));return;}
         if (!key.isEmpty()) {
             for (const auto &other : commands) {
                 if (other.key == command.key) continue;

@@ -16,6 +16,10 @@
 #include <atomic>
 #include <future>
 #include <memory>
+#include <QThread>
+struct IndexPolicy { qint64 memoryBytes=128LL*1024*1024;QString pausePath;bool followSymlinks=false; };
+inline IndexPolicy &indexPolicy(){static thread_local IndexPolicy p;return p;}
+inline void indexPausePoint(){while(!indexPolicy().pausePath.isEmpty()&&QFileInfo::exists(indexPolicy().pausePath))QThread::msleep(30);}
 
 struct ProjectIndexResult {
     QHash<QString, QSet<QString>> words;
@@ -39,9 +43,11 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
     QJsonObject next;
     QStringList pending{root};
     const QRegularExpression identifier(QStringLiteral("[\\p{L}_][\\p{L}\\p{N}_]{1,127}"));
-    const auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel);
+    const auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel,indexPolicy().followSymlinks);
+    qint64 budgetUsed=0;bool budgetReached=false;
     result.directories.insert(root);
     for (const auto &filename : paths) {
+            indexPausePoint();
             if (cancel->load()) break;
             const QFileInfo info(filename);
             const auto path = info.absoluteFilePath();
@@ -66,11 +72,14 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
                 if (decoder.hasError() || text.contains(QChar::Null)) { ++result.skipped; continue; }
                 QSet<QString> unique;
                 auto matches = identifier.globalMatch(text);
-                while (matches.hasNext() && !cancel->load()) unique.insert(matches.next().captured());
+                while (matches.hasNext() && !cancel->load()) {unique.insert(matches.next().captured());if(unique.size()*qint64(256)>indexPolicy().memoryBytes){budgetReached=true;result.error="Index memory budget reached while analyzing "+path;break;}}
+                if(budgetReached)break;
                 for (const auto &word : unique) words.append(word);
                 entry = {{"mtime", stamp}, {"size", QString::number(info.size())},
                          {"language", language}, {"words", words}};
             }
+            budgetUsed+=words.size()*qint64(256)+path.size()*2+1024;
+            if(budgetUsed>indexPolicy().memoryBytes){budgetReached=true;result.error="Index memory budget reached; increase the budget or exclude generated folders.";break;}
             next.insert(key, entry);
             auto &collection = result.words[language];
             for (const auto &word : words) {
@@ -80,7 +89,7 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
             progress->store(++result.files);
     }
     result.canceled = cancel->load();
-    if (!result.canceled) {
+    if (!result.canceled && !budgetReached) {
         QDir().mkpath(QFileInfo(cachePath).absolutePath());
         QSaveFile file(cachePath);
         const auto bytes = QJsonDocument(QJsonObject{{"schema", 1}, {"root", root}, {"files", next}}).toJson(QJsonDocument::Compact);

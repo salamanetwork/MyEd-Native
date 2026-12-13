@@ -106,3 +106,7 @@ Download: https://github.com/salamanetwork/MyEd-Native/actions/runs/49074137338/
 Qt deployment reported nonfatal dxcompiler/dxil and VCINSTALLDIR discovery warnings. These did not fail deployment or installer creation. The installed application has not been interactively exercised in this environment.
 
 See docs/BATCH_151_250_AR.md for numbered scope, configurations, quotas and manual acceptance requirements. Local standalone libvterm C11 screen and bracketed-paste checks passed. DAP fixtures do not substitute for testing real adapters. Terminal rendering, WSL, external frameworks and OS process-tree restrictions need interactive acceptance.
+
+## Development 0.6.1 — batch 251–275
+
+Implementation in progress on feature/batch-251-275. Windows build and native_smoke pending. No completed installer is claimed yet. See docs/BATCH_251_275_AR.md for scope and limits. 276–300 are not implemented by this batch.

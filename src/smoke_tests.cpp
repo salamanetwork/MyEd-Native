@@ -20,11 +20,13 @@ int verifyParallelLanguageServers(QApplication &app);
 int verifyExtensionsAndTasks(QApplication &app);
 int verifyInsightTools(QApplication &app);
 int verifyBatch151Tools();
+int verifyNextBatch(QApplication &app);
 int verifyDebugAndTasks(QApplication &app);
 int runSmokeTests(QApplication &app, Window &window) {
     if (const int failure = verifyParallelLanguageServers(app)) return failure;
     if (const int failure = verifyExtensionsAndTasks(app)) return failure;
     if (const int failure = verifyInsightTools(app)) return failure;
+    if (const int failure = verifyNextBatch(app)) return failure;
     if (const int failure = verifyBatch151Tools()) return failure;
     if (const int failure = verifyDebugAndTasks(app)) return failure;
     const auto headingValues = MarkdownTools::headings("# First\n```\n# Not a heading\n```\nSecond\n======\n");

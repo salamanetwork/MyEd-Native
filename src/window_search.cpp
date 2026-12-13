@@ -97,7 +97,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     footer->addWidget(feedback, 1);
     footer->addWidget(cancelScan);
     layout->addLayout(footer);
-        const QList<QPair<QString, std::function<void()>>> commands{
+        QList<QPair<QString, std::function<void()>>> commands{
             {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
             {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
             {tr("Open Another File in Split"), [this] { splitWithFile(); }},
@@ -116,6 +116,11 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
             {tr("Build Project"), [this] { runProjectTask(true); }},
             {tr("Preferences"), [this] { preferences(); }},
         };
+    QMap<int,QPointer<QAction>> commandActions;
+    const auto gather=[&](auto &&self,const QList<QAction *> &actions,const QString &prefix)->void{for(auto *action:actions){if(action->isSeparator()||action->text().isEmpty())continue;auto name=action->text();name.remove('&');const auto label=prefix.isEmpty()?name:prefix+" / "+name;if(action->menu()){self(self,action->menu()->actions(),label);continue;}const int id=commands.size();commandActions.insert(id,action);commands.append({label,[action]{if(action->isEnabled())action->trigger();}});}};
+    gather(gather,menuBar()->actions(),{});
+    auto *pinCommand=new QPushButton(tr("Pin / Unpin Command"),&dialog);header->addWidget(pinCommand);
+    connect(pinCommand,&QPushButton::clicked,&dialog,[&]{if(!results->currentItem())return;const auto value=results->currentItem()->data(Qt::UserRole+1);if(!value.isValid())return;const auto name=commands.at(value.toInt()).first;auto list=QSettings().value("commands/pinned").toStringList();if(!list.removeOne(name))list.append(name);QSettings().setValue("commands/pinned",list.mid(0,100));results->currentItem()->setText((list.contains(name)?QStringLiteral("★ "):QString())+name);});
     QTimer scan;
     QTimer debounce;
     debounce.setSingleShot(true);
@@ -157,7 +162,9 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         context->clear();
         if (!item) return;
         const auto path = item->data(Qt::UserRole).toString();
-        if (path.isEmpty()) return;
+        if (path.isEmpty()) {
+            const auto value=item->data(Qt::UserRole+1);if(value.isValid()){const auto action=commandActions.value(value.toInt());QString detail=commands.at(value.toInt()).first;if(action){detail+="\n"+action->toolTip()+"\n"+action->shortcut().toString();if(!action->isEnabled())detail+="\n"+action->property("myedDisabledReason").toString().append(action->statusTip().isEmpty()?tr("Unavailable in the current document or workspace state."):action->statusTip());}context->setPlainText(detail);}return;
+        }
         QString text;
         bool isOpen = false;
         for (int i = 0; i < tabs.count(); ++i) {
@@ -193,11 +200,12 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
         filter = query->text().trimmed();
         if (filter.startsWith('>') || (palette && filter.isEmpty())) {
             const auto commandFilter = filter.mid(1).trimmed();
-            for (qsizetype i = 0; i < commands.size(); ++i) {
-                if (!fuzzyMatch(commands.at(i).first, commandFilter)) continue;
-                auto *item = new QListWidgetItem(commands.at(i).first, results);
-                item->setData(Qt::UserRole + 1, int(i));
-            }
+            QList<int> order;for(int i=0;i<commands.size();++i)order.append(i);
+            const auto pinned=QSettings().value("commands/pinned").toStringList(),recent=QSettings().value("commands/recent").toStringList();
+            const auto score=[&](int i){const auto name=commands.at(i).first;return pinned.contains(name)?-1000:recent.contains(name)?recent.indexOf(name):1000;};
+            std::stable_sort(order.begin(),order.end(),[&](int a,int b){return score(a)<score(b);});
+            for(int i:order){if(!fuzzyMatch(commands.at(i).first,commandFilter))continue;auto *item=new QListWidgetItem((pinned.contains(commands.at(i).first)?QStringLiteral("★ "):QString())+commands.at(i).first,results);item->setData(Qt::UserRole+1,i);if(auto action=commandActions.value(i);action&&!action->isEnabled()){item->setForeground(palette?dialog.palette().color(QPalette::Disabled,QPalette::Text):Qt::gray);item->setToolTip(action->statusTip().isEmpty()?tr("Unavailable in the current document or workspace state."):action->statusTip());}}
+
             selectFirst();
             return;
         }
@@ -290,7 +298,7 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     if (dialog.result() != QDialog::Accepted || !results->currentItem()) return;
     const auto *item = results->currentItem();
     const auto command = item->data(Qt::UserRole + 1);
-    if (command.isValid()) { commands.at(command.toInt()).second(); return; }
+    if(command.isValid()){const int id=command.toInt();if(auto action=commandActions.value(id);action&&!action->isEnabled()){statusBar()->showMessage(action->statusTip().isEmpty()?tr("Command unavailable in current document or workspace state."):action->statusTip(),5000);return;}const auto name=commands.at(id).first;auto recent=QSettings().value("commands/recent").toStringList();recent.removeAll(name);recent.prepend(name);QSettings().setValue("commands/recent",recent.mid(0,30));commands.at(id).second();return;}
     const auto tab = item->data(Qt::UserRole + 3);
     if (tab.isValid()) { tabs.setCurrentIndex(tab.toInt()); return; }
     const auto path = item->data(Qt::UserRole).toString();

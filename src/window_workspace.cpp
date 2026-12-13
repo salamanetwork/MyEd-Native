@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "index_process.hpp"
 #include "dap_client.hpp"
 #include "task_graph.hpp"
 #include <QCryptographicHash>
@@ -287,7 +288,7 @@ void Window::indexWorkspace() {
     const auto root=roots.join('\n');
     if (root == indexRoot) return;
     indexRoot = root;
-    if (indexCancel) indexCancel->store(true);
+    if (indexService && !indexService->finished) indexService->cancel();
     if(root!=runningIndexRoot)projectSymbols.clear();
     indexTimer.start(120);
     scanWorkspace();
@@ -295,22 +296,24 @@ void Window::indexWorkspace() {
 
 void Window::cancelProjectIndex() {
     indexRoot.clear();
-    if (indexCancel) indexCancel->store(true);
+    if (indexService && !indexService->finished) indexService->cancel();
     statusBar()->showMessage(tr("Canceling project indexing…"), 3000);
 }
 
 void Window::scanWorkspace() {
-    if (indexJob.valid()) {
-        if (indexJob.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-            statusBar()->showMessage(tr("Indexing project in background · %1 files").arg(indexProgress->load()));
+    if (indexService) {
+        if (!indexService->finished) {
+            statusBar()->showMessage(tr("Indexing project in background · %1 files").arg(indexService->progress));
             return;
         }
         bool retryCanceled=false;
         try {
-            auto result = indexJob.get();retryCanceled=result.canceled;
+            auto result = indexService->result;retryCanceled=result.canceled;
+            delete indexService;indexService=nullptr;
             if (!result.canceled && runningIndexRoot == indexRoot) {
+                if(indexStatus)indexStatus->appendPlainText(tr("Indexed %1 files, reused %2, skipped %3. %4").arg(result.files).arg(result.reused).arg(result.skipped).arg(result.error));
                 projectSymbols = std::move(result.words);
-                if(!projectWatcher){projectWatcher=new QFileSystemWatcher(this);indexWatchDebounce.setSingleShot(true);indexWatchDebounce.setInterval(800);connect(projectWatcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});connect(projectWatcher,&QFileSystemWatcher::fileChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});indexSafetyPoll.setInterval(60000);connect(&indexSafetyPoll,&QTimer::timeout,this,[this]{if(!QSettings().value("index/watchEnabled",true).toBool()||(indexJob.valid()&&indexJob.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready))return;indexRoot.clear();indexWorkspace();});connect(&indexWatchDebounce,&QTimer::timeout,this,[this]{indexRoot.clear();indexWorkspace();});}
+                if(!projectWatcher){projectWatcher=new QFileSystemWatcher(this);indexWatchDebounce.setSingleShot(true);indexWatchDebounce.setInterval(800);connect(projectWatcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});connect(projectWatcher,&QFileSystemWatcher::fileChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});indexSafetyPoll.setInterval(60000);connect(&indexSafetyPoll,&QTimer::timeout,this,[this]{if(!QSettings().value("index/watchEnabled",true).toBool()||(indexService&&!indexService->finished))return;indexRoot.clear();indexWorkspace();});connect(&indexWatchDebounce,&QTimer::timeout,this,[this]{indexRoot.clear();indexWorkspace();});}
                 const auto watched=projectWatcher->directories()+projectWatcher->files();if(!watched.isEmpty())projectWatcher->removePaths(watched);QStringList directories=result.directories.values();directories=directories.mid(0,4096);bool watchFailed=false;if(!directories.isEmpty())watchFailed=!projectWatcher->addPaths(directories).isEmpty();const auto files=result.watchedFiles.mid(0,4096);if(!files.isEmpty())watchFailed=(!projectWatcher->addPaths(files).isEmpty())||watchFailed;if(watchFailed||result.watchedFiles.size()>4096||result.directories.size()>4096)indexSafetyPoll.start();else indexSafetyPoll.stop();
                 statusBar()->showMessage(result.error.isEmpty()
                     ? tr("Project indexed · %1 files · %2 unchanged files reused").arg(result.files).arg(result.reused)
@@ -336,10 +339,11 @@ void Window::scanWorkspace() {
     const auto digest = QCryptographicHash::hash(indexRoot.toUtf8(), QCryptographicHash::Sha256).toHex();
     const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/project-index";
     runningIndexRoot = indexRoot;
-    indexCancel = std::make_shared<std::atomic_bool>(false);
-    indexProgress = std::make_shared<std::atomic_int>(0);
-    indexJob = std::async(std::launch::async, buildWorkspaceIndex, indexRoot, cache, languages, excluded, QSettings().value("project/respectGitignore", true).toBool(),
-        QSettings().value("project/revealExcluded", false).toBool(), indexCancel, indexProgress);
+    QJsonObject languageMap;for(auto i=languages.cbegin();i!=languages.cend();++i)languageMap.insert(i.key(),i.value());
+    indexService=new IndexProcess(this);
+    QJsonObject request{{"roots",indexRoot},{"cache",cache},{"languages",languageMap},{"excluded",QJsonArray::fromStringList(excluded)},{"honorGit",QSettings().value("project/respectGitignore",true).toBool()},{"reveal",QSettings().value("project/revealExcluded",false).toBool()},{"followSymlinks",QSettings().value("index/followSymlinks",false).toBool()},{"memoryMiB",QSettings().value("index/memoryMiB",128).toInt()}};
+    if(!indexService->start(request)){delete indexService;indexService=nullptr;indexTimer.stop();statusBar()->showMessage(tr("Could not start index worker"));}
+
 }
 
 void Window::createProject() {

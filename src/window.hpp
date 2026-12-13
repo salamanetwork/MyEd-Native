@@ -24,6 +24,7 @@ class ExtensionHost;
 class DapClient;
 class TaskGraphRunner;
 class TestExplorer;
+class IndexProcess;
 struct DiskWatchState;
 
 struct Project { QString file; QString name; QString root; };
@@ -95,7 +96,8 @@ private:
     QPointer<Editor> completionEditor;
     QString indexRoot;
     QHash<QString, QSet<QString>> projectSymbols;
-    std::future<ProjectIndexResult> indexJob;
+    IndexProcess *indexService=nullptr;
+    QPlainTextEdit *indexStatus=nullptr;
     std::shared_ptr<std::atomic_bool> indexCancel;
     std::shared_ptr<std::atomic_int> indexProgress;
     QString runningIndexRoot;
@@ -269,6 +271,13 @@ private:
     QFont codeFont() const;
     void zoomUi(int step);
     void preferences();
+    void addNextBatchTools(QMenu *settings,QMenu *tools);
+    void settingsCenter();
+    void themeEditor();
+    void languageAppearance();
+    void applyLanguageAppearance(Document *doc);
+    void showIndexStatus();
+    void explorerOperations();
     void applyStyle();
     void showFind();
     void findNext(bool backwards = false);

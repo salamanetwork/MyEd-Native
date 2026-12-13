@@ -21,15 +21,15 @@ inline bool projectPathAllowed(const QString &relative, const QStringList &exclu
     return true;
 }
 inline QStringList collectProjectFiles(const QString &root, const QStringList &excluded, bool honorGit,
-    bool reveal, const std::shared_ptr<std::atomic_bool> &cancel) {
+    bool reveal, const std::shared_ptr<std::atomic_bool> &cancel, bool followSymlinks = false) {
     QStringList result;
     const auto include = [&](const QString &relative) {
         if (cancel->load() || result.size() >= 50000 || !projectPathAllowed(relative, reveal ? QStringList{} : excluded)) return;
         const QFileInfo info(QDir(root).filePath(relative));
-        if (info.isFile() && !info.isSymLink()) result.append(info.absoluteFilePath());
+        if (info.isFile() && (!info.isSymLink() || followSymlinks)) result.append(info.absoluteFilePath());
     };
     const auto git = QStandardPaths::findExecutable("git");
-    if (honorGit && !reveal && !git.isEmpty()) {
+    if (honorGit && !reveal && !followSymlinks && !git.isEmpty()) {
         QProcess process;
         process.setWorkingDirectory(root);
         process.start(git, {"ls-files", "--cached", "--others", "--exclude-standard", "-z"});
@@ -54,10 +54,15 @@ inline QStringList collectProjectFiles(const QString &root, const QStringList &e
         }
     }
     QStringList pending{root};
+    QSet<QString> visited;
     while (!pending.isEmpty() && !cancel->load() && result.size() < 50000) {
         QDir folder(pending.takeLast());
-        for (const auto &info : folder.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Readable | QDir::Hidden)) {
+        const auto canonical=QFileInfo(folder.absolutePath()).canonicalFilePath();
+        if(canonical.isEmpty()||visited.contains(canonical))continue;visited.insert(canonical);
+        for (const auto &info : folder.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | (followSymlinks ? QDir::Filters() : QDir::NoSymLinks) | QDir::Readable | QDir::Hidden)) {
             if (cancel->load()) break;
+            const auto resolved=QDir(root).relativeFilePath(info.canonicalFilePath());
+            if(info.isSymLink()&&(resolved.startsWith("../")||QDir::isAbsolutePath(resolved)))continue;
             const auto relative = QDir(root).relativeFilePath(info.absoluteFilePath());
             if (!projectPathAllowed(relative, reveal ? QStringList{} : excluded)) continue;
             if (info.isDir()) pending.append(info.absoluteFilePath()); else include(relative);

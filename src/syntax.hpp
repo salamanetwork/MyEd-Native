@@ -2,6 +2,7 @@
 
 #include <QSyntaxHighlighter>
 #include <QMap>
+#include <QSettings>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
@@ -105,8 +106,9 @@ inline void loadSyntaxDefinitions() {
 
 class Syntax : public QSyntaxHighlighter {
 public:
-    explicit Syntax(QTextDocument *document) : QSyntaxHighlighter(document) {}
-    void setLanguage(const QString &language) { kind = language; rehighlight(); }
+    explicit Syntax(QTextDocument *document) : QSyntaxHighlighter(document) { refreshColors(); }
+    void setLanguage(const QString &language) { kind = language;refreshColors();rehighlight(); }
+    void refreshColors(){QSettings s;for(const auto &name:QStringList{"key","value","comment","function","number","type"})colorOverrides[name]=s.value("syntax/"+name).value<QColor>();}
     static QStringList keywords(const QString &kind) {
         if (kind == "C/C++") return QStringLiteral("alignas auto bool break case catch char class concept const constexpr continue co_await co_return co_yield decltype default delete do double else enum explicit extern float for friend if inline int long namespace new noexcept nullptr operator private protected public requires return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while").split(' ');
         if (kind == "Python") return QStringLiteral("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield").split(' ');
@@ -122,9 +124,10 @@ protected:
         setCurrentBlockState(0);
         if (kind == "Text") return;
         const bool dark = qApp->palette().color(QPalette::Base).lightness() < 128;
-        const QColor key(dark ? "#9fb9ff" : "#4332aa");
-        const QColor value(dark ? "#b4d997" : "#246330");
-        const QColor comment(dark ? "#a5aeb8" : "#596573");
+        const auto selectedColor=[this](const QString &name,const QColor &fallback){const auto c=colorOverrides.value(name);return c.isValid()?c:fallback;};
+        const QColor key=selectedColor("key",QColor(dark ? "#9fb9ff" : "#4332aa"));
+        const QColor value=selectedColor("value",QColor(dark ? "#b4d997" : "#246330"));
+        const QColor comment=selectedColor("comment",QColor(dark ? "#a5aeb8" : "#596573"));
         auto apply = [&](const QRegularExpression &pattern, const QColor &color) {
             auto matches = pattern.globalMatch(line);
             while (matches.hasNext()) {
@@ -144,13 +147,15 @@ protected:
         }
         static const QRegularExpression words(R"(\b[A-Za-z_][A-Za-z_0-9]*\b)");
         static const QRegularExpression numbers(R"(\b\d+(?:\.\d+)?\b)");
+        const auto functionColor=selectedColor("function",key);
+        apply(QRegularExpression(R"(\b[A-Za-z_][A-Za-z_0-9]*(?=\s*\())"),functionColor);
         const auto reserved = keywords(kind);
         auto tokens = words.globalMatch(line);
         while (tokens.hasNext()) {
             const auto word = tokens.next();
             if (reserved.contains(word.captured())) setFormat(word.capturedStart(), word.capturedLength(), key);
         }
-        apply(numbers, key);
+        apply(numbers, selectedColor("number",key));
         auto plugin = syntaxDefinitions().value(kind);
         for (const auto &definition : additionalBuiltInSyntax())
             if (definition.name == kind) { plugin = definition; break; }
@@ -209,5 +214,6 @@ protected:
         if (line.isEmpty() && !blockStart.isEmpty() && previousBlockState() == 1) setCurrentBlockState(1);
     }
 private:
+    QMap<QString,QColor> colorOverrides;
     QString kind = "Text";
 };
