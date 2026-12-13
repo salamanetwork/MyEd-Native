@@ -82,4 +82,14 @@ First implementation includes lexical scope/folding/navigation, capability-gated
 insight and refactoring, process telemetry and controls, formatting previews and a
 background multiline search/replacement tool. Scope, operational limits and
 server-dependent behavior are recorded in docs/BATCH_101_150_AR.md.
-Compilation and automated validation are pending. Interactive acceptance is required.
+Windows Release compilation, native_smoke (4.51 seconds) and setup packaging passed
+on 2026-12-13 in run 49063747469 for commit 1de6ce53621e3b715112a6e13d2915ff340aa26a.
+Branch: feature/batch-101-150. All 70 source/repository blobs matched the local tree.
+Installer artifact: https://github.com/salamanetwork/MyEd-Native/actions/runs/49063747469/artifacts/16655505871
+Artifact archive digest: sha256:cd29ac8314ce2be2184f35bc5ecf6bf404adc60faeee20953017a1de8fdc1a0a
+The earlier implementation also passed run 49063131576; the linked final build
+includes reviewed server-initiated workspace edits and the associated regression.
+Real language-server refactorings, hierarchy accuracy, folding/peek interaction and
+representative large-project performance require interactive acceptance. Lexical
+scope detection and end-of-line hint labels have the documented limitations.
+Main remains unchanged. No Linux/macOS build was run for this batch.

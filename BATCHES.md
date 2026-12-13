@@ -111,7 +111,7 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 99. Documented extension command/panel API
 100. Isolated extension processes and logs
 
-## 101–150: 0.5.0 implementation; validation pending
+## 101–150: 0.5.0 Windows build, native_smoke and installer passed; interactive acceptance pending
 101. Breadcrumbs
 102. Peek definition
 103. Peek references
