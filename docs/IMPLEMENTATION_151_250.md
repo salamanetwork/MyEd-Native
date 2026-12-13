@@ -24,6 +24,6 @@ Modules planned:
 - Projects 241–250: multiple roots and settings per root, EditorConfig provenance,
   build/tool/WSL discovery, changed-only persistent background indexing and watching.
 
-Initial implementation covers all six modules. Windows checkpoints exposed an RPC macro collision, qBound type mismatches and QPointer range iteration; these have been corrected. Final combined compilation and native_smoke remain pending. Additional fixes include process-tree cancellation, filesystem watcher fallback, canceled-index restart, external reload format metadata, stale debugger callbacks and settings isolation for smoke tests.
+Initial implementation covers all six modules. Windows checkpoints exposed an RPC macro collision, qBound type mismatches and QPointer range iteration; these have been corrected. Final combined Windows x64 compilation and native_smoke passed in run 49074137338 for source commit 5877e8eef1641a1fa8821fcc3a1174534777e8a8. The installer artifact is 16658834990. Additional fixes include process-tree cancellation, filesystem watcher fallback, canceled-index restart, external reload format metadata, stale debugger callbacks and settings isolation for smoke tests.
 
 The authoritative numbering is in BATCHES.md. Arabic usage and limitations are in BATCH_151_250_AR.md. Real shell TUIs, actual debug adapters, external test tools, WSL and graphical interactions require manual acceptance after CI. Do not infer interactive acceptance from protocol fixtures.

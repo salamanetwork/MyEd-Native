@@ -2,6 +2,8 @@
 
 MyEd is a C++20 and Qt Widgets editor for source code and Markdown.
 
+Development version: **0.6.0**, batch **151–250**. See the [Arabic usage and acceptance guide](docs/BATCH_151_250_AR.md) and [validation status](FEATURE_STATUS.md). Language servers, debug adapters, Git and project test tools are installed separately.
+
 ## Source layout
 
 | File or group | Responsibility |
@@ -11,7 +13,11 @@ MyEd is a C++20 and Qt Widgets editor for source code and Markdown.
 | `src/window_*.cpp` | Menus, appearance, documents, language services, search, and workspace |
 | `src/editor.hpp`, `document.hpp`, `syntax.hpp` | Text editing, preview, and syntax definitions |
 | `src/outline_client.hpp` | Language Server Protocol transport and messages |
-| `src/terminal.hpp`, `command_console.hpp` | Integrated shell and task console |
+| `src/terminal.hpp`, `vt_screen.hpp`, `third_party/libvterm/` | Windows ConPTY transport and MIT VT screen engine |
+| `src/command_console.hpp`, `task_graph.hpp`, `test_explorer.hpp` | Tasks, dependency scheduling and test runners |
+| `src/dap_client.hpp`, `window_debug.cpp` | Debug Adapter Protocol transport and debugger UI |
+| `src/window_recovery.cpp`, `recovery_store.hpp`, `window_git.cpp` | Recovery/history and asynchronous Git review |
+| `src/editor_config.hpp`, `uri_mapping.hpp`, `window_project_environment.cpp` | Per-root settings, EditorConfig and WSL mapping |
 | `src/smoke_tests.cpp` | Startup and feature regression checks |
 | `packaging/MyEd.iss` | Windows installer |
 
@@ -19,7 +25,7 @@ Use the module that owns a behavior when adding features. List new C++ translati
 
 ## Build and test
 
-Install a C++20 toolchain, CMake 3.24 or later, and Qt 6.5 or later. The Windows CI workflow pins its Qt version.
+Install a C++20 and C11 toolchain, CMake 3.24 or later, and Qt 6.5 or later. The Windows CI workflow pins its Qt version.
 
 ```sh
 cmake -S . -B build

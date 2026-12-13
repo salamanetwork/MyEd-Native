@@ -96,6 +96,13 @@ Main remains unchanged. No Linux/macOS build was run for this batch.
 
 ## Development 0.6.0 — batch 151–250
 
-All six implementation modules are present on feature/batch-151-250. Windows validation is pending after checkpoint compile fixes. No successful 0.6.0 installer is claimed yet. main is unchanged.
+All six implementation modules are present on feature/batch-151-250. On 2026-12-13 Windows x64 compilation, native_smoke, deployment and Inno Setup packaging passed in run 49074137338 for source commit 5877e8eef1641a1fa8821fcc3a1174534777e8a8. native_smoke completed in 5.13 seconds (one CTest executable containing the regression suite). main is unchanged.
+
+Installer: MyEd-Native-0.6.0-Windows-x64-Setup.exe inside artifact 16658834990 (17,625,676-byte ZIP).
+ZIP SHA-256: 9b72bcf71c3d2eb60ee88d4e110c0d181d72d2d6007510a8a597f8d792a00dcd.
+Build: https://github.com/salamanetwork/MyEd-Native/actions/runs/49074137338
+Download: https://github.com/salamanetwork/MyEd-Native/actions/runs/49074137338/artifacts/16658834990
+
+Qt deployment reported nonfatal dxcompiler/dxil and VCINSTALLDIR discovery warnings. These did not fail deployment or installer creation. The installed application has not been interactively exercised in this environment.
 
 See docs/BATCH_151_250_AR.md for numbered scope, configurations, quotas and manual acceptance requirements. Local standalone libvterm C11 screen and bracketed-paste checks passed. DAP fixtures do not substitute for testing real adapters. Terminal rendering, WSL, external frameworks and OS process-tree restrictions need interactive acceptance.
