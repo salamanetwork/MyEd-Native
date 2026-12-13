@@ -41,12 +41,14 @@ int runMockLanguageServer(const QString &name) {
             }
             continue;
         }
+        if (method == "test/noReply") continue;
         QJsonValue result;
         if (method == "initialize") {
             QJsonObject caps{{"hoverProvider", true}, {"documentSymbolProvider", true}};
             if (name == "insight") for (const auto &cap : {"inlayHintProvider", "definitionProvider", "codeActionProvider", "callHierarchyProvider", "typeHierarchyProvider", "workspaceSymbolProvider", "documentFormattingProvider", "documentRangeFormattingProvider", "executeCommandProvider"}) caps.insert(cap, true);
             result = QJsonObject{{"capabilities", caps}};
         }
+        else if (method == "textDocument/completion") result = QJsonArray{QJsonObject{{"label","healthValue"},{"kind",6}}};
         else if (method == "textDocument/hover") result = QJsonObject{{"contents", name}};
         else if (method == "textDocument/documentSymbol" || name == "insight") result = QJsonArray{};
         write({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});

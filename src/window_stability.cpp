@@ -26,6 +26,7 @@ void Window::addStabilityCommands() {
         connect(a, &QAction::triggered, this, callback);
         registerCommand(a, category + " / " + name, category);
     };
+    add(tr("Completion Settings by Language…"), "Code", [this] { completionPreferences(); });
     auto *large = new QAction(tr("Large File Mode"), this);
     large->setCheckable(true);
     connect(large, &QAction::triggered, this, [this](bool on) {

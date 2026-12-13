@@ -1,5 +1,6 @@
 #pragma once
 #include "outline_client.hpp"
+#include "completion_policy.hpp"
 #include <QPointer>
 #include <QMap>
 #include <QCryptographicHash>
@@ -61,7 +62,7 @@ public:
         const auto command = program + '\n' + args.join('\n') + '\n' + remoteRoot;
         if (!client->running() || commands.value(identity) != command) {
             diagnosticCache.remove(client);
-            commands.insert(identity, command); client->setPathMapping(root,remoteRoot); client->start(program, args, root);
+            commands.insert(identity, command); client->resetRetryBudget(); client->setPathMapping(root,remoteRoot); client->start(program, args, root);
         }
     }
     void stop() { if (active) active->stop(); }

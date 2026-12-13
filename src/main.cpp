@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
         return runMockDebugAdapter();
     std::unique_ptr<QTemporaryDir> smokeSettings;
     if (app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
-        app.arguments().contains("--followup-smoke") ||
+        app.arguments().contains("--followup-smoke") || app.arguments().contains("--lsp-health-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"))) {
         smokeSettings = std::make_unique<QTemporaryDir>();
         if (!smokeSettings->isValid())
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
                                        &app);
     const bool testing =
         app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
-        app.arguments().contains("--followup-smoke") ||
+        app.arguments().contains("--followup-smoke") || app.arguments().contains("--lsp-health-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"));
     if (!testing) {
         QString error;
@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
     }
     if (!Stability::safeMode())
         loadSyntaxDefinitions();
+    if (app.arguments().contains("--lsp-health-smoke")) { extern int verifyLspHealth(QApplication &); return verifyLspHealth(app); }
     if (app.arguments().contains("--followup-smoke")) {
         extern int verifyStabilityFollowup(QApplication &);
         return verifyStabilityFollowup(app);

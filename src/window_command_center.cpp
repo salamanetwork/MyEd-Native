@@ -260,7 +260,7 @@ void Window::rebuildCommandMenus() {
         {"Go", {"Quick Open…", "Go to Line…", "Go to Definition", "Go to Declaration", "Find References"}},
         {"Code",
          {"Language Mode…", "Rename Symbol…", "Signature Help", "Running Language Servers…",
-          "Configure language server command…", "Restart language server", "Open Language Server Log"}},
+          "Completion Settings by Language…", "Configure language server command…", "Restart language server", "Open Language Server Log"}},
         {"Workspace",
          {"Open Folder…", "Open Project…", "Open Workspace…", "Create Project…", "Create Workspace…",
           "Save Workspace", "Workspace Favorites…", "Indexing Progress / Pause / Resume", "Close Folder",

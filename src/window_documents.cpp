@@ -116,7 +116,7 @@ void Window::addDocument(const QString &path, const QString &text) {
             return result;
         };
         doc->source->inspectSymbol = [this, doc](Editor *editor, int position, bool jump, bool declaration) {
-            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()||!completionOption("server",doc->language,true).toBool()) return;
             QTextCursor target(editor->document());
             target.setPosition(position);
             if (jump) {

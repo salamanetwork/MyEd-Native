@@ -86,6 +86,7 @@ void Window::startLanguageServer(bool interactive) {
             return;
         }
         const auto key = serverKey(doc);
+        if (QSettings().value("lsp/blockedRoots/" + QString::fromUtf8(serverRoot(doc).toUtf8().toHex()) + "/" + key, false).toBool()) { if (interactive) statusBar()->showMessage(tr("This server is disabled for this project. Enable it in the Server Dashboard."), 6000); return; }
         if (outline.select(key, serverRoot(doc))) { outlineKind = key; refreshOutline(); return; }
         auto &lastLookup = serverLookupTimes();
         const auto lookupKey = key + '\n' + serverRoot(doc);

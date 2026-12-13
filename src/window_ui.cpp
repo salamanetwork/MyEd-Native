@@ -242,7 +242,7 @@ Window::Window() : outline(this) {
             static const QRegularExpression identifier(R"(^[\p{L}_][\p{L}\p{N}_]*$)");
             const auto prefix = completionEditor->completionPrefix();
             for (const auto &candidate : items) {
-                if (values.size() >= 100) break;
+                if (values.size() >= completionLimit(current()->language)) break;
                 const auto item = candidate.toObject();
                 if (item.value("insertTextFormat").toInt() == 2) continue;
                 auto insertion = item.value("textEdit").toObject().value("newText").toString();
@@ -962,10 +962,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
             else statusBar()->showMessage(tr("No language server log has been created yet."), 4000);
         });
         lsp->addAction(tr("Restart language server"), this, [this] { outline.stop(); startLanguageServer(); });
-        lsp->addAction(tr("Running Language Servers…"), this, [this] {
-            QMessageBox::information(this, tr("Language Servers"), outline.descriptions().isEmpty()
-                ? tr("No language servers have started yet.") : outline.descriptions().join('\n'));
-        });
+        lsp->addAction(tr("Running Language Servers…"), this, [this] { showServerDashboard(); });
         lsp->addAction(tr("Stop All Language Servers"), this, [this] { outline.stopAll(); });
         lsp->addAction(tr("Signature Help"), QKeySequence("Ctrl+Shift+Space"), this, [this] { requestSignature(true); });
         view->addAction(tr("Full Screen"), QKeySequence("F11"), this, [this] {

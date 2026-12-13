@@ -175,3 +175,7 @@ Windows x64 Release compilation, native_smoke (5.14s), panel_popup_smoke (0.56s)
   ZIP SHA-256: 82ccf8e6fadeb221bc3215d9a2b6bd1c0098ef26eb971e5e4cc2c0ff9867acdd
 
 The follow-up regression validates restore snapshots and preview/snapshot tamper rejection, CPU hysteresis policy, corrupt-entry rebuild followed by cache reuse, manual/load pause independence, and modeless maintenance dialog Esc dismissal. CPU policy is tested with deterministic samples, not by forcing host CPU saturation. Real release-API connectivity and multiple independently running desktop instances still need interactive acceptance. 0.8.0 remains the user-tested rollback point; main is unchanged.
+
+## 0.8.2 — language service follow-up
+
+Implemented: per-language completion delay, limits and sources; live server health with pending/timeouts/retries, capabilities, bounded timings, JSON export and per-project profile disable. Added lsp_health_smoke for cancellation, stale-response rejection, metrics-off, timeout and cleanup. Windows CI pending. Embedded-language routing remains outside this batch. Details: docs/LANGUAGE_SERVICES_0_8_2_AR.md.

@@ -223,6 +223,7 @@ private:
     void languageTool(const QString &tool);
     void showLocations(const QJsonValue &value, const QString &title, bool peek);
     void showServerDashboard();
+    void completionPreferences();
     void configureLanguageFeatures();
     void showCodeActions(const QString &kind = {});
     void chooseCodeAction(const QJsonObject &action);

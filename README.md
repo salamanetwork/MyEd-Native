@@ -36,3 +36,7 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 On Windows, use **Terminal → Open in Windows Terminal** for an external shell in the current project folder. The integrated shell is still available. **Edit → Find / Replace in Workspace** previews literal UTF-8 replacements. Check the files to update and apply the preview. Open files and files modified after preview are skipped.
+
+### Language service follow-up 0.8.2
+
+Per-language completion controls, a live server health dashboard, project-specific server disable, bounded response timings and configurable timeouts/restart limits. See [Arabic usage and limits](docs/LANGUAGE_SERVICES_0_8_2_AR.md). Windows validation is pending for this source revision.
