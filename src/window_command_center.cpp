@@ -381,6 +381,10 @@ void Window::rebuildCommandMenus() {
 void Window::commandCenter(const QString &initialCategory) {
     refreshCommandStates();
     if (auto *existing = findChild<QDialog *>("CommandCenter")) {
+        if (auto *categories = existing->findChild<QComboBox *>("CommandCategory"))
+            categories->setCurrentIndex(qMax(0, categories->findData(initialCategory)));
+        if (auto *search = existing->findChild<QLineEdit *>("CommandSearch"))
+            search->clear();
         existing->show();
         existing->raise();
         return;
@@ -392,9 +396,11 @@ void Window::commandCenter(const QString &initialCategory) {
     dialog->resize(1000, 650);
     auto *layout = new QVBoxLayout(dialog);
     auto *filter = new QLineEdit(dialog);
+    filter->setObjectName("CommandSearch");
     filter->setPlaceholderText(tr("Search every feature by name, category, old menu path or shortcut…"));
     layout->addWidget(filter);
     auto *category = new QComboBox(dialog);
+    category->setObjectName("CommandCategory");
     category->addItem(tr("All categories"), QString());
     for (const auto &name : commandMenuNames())
         category->addItem(name, name);
@@ -473,13 +479,19 @@ void Window::commandCenter(const QString &initialCategory) {
     connect(rows, &QTreeWidget::itemActivated, dialog, [execute] {
         execute();
     });
-    connect(pin, &QPushButton::clicked, dialog, [selected] {
+    connect(pin, &QPushButton::clicked, dialog, [this, selected] {
         auto *a = selected();
         if (!a)
             return;
         auto list = QSettings().value("commands/pinned").toStringList();
-        auto label =
-            commandCategory(a->property("myedCommandKey").toString()) + " / " + cleanCommandText(a->text());
+        QString label;
+        for (const auto &e : commandCatalog)
+            if (e.action == a) {
+                label = e.category + " / " + e.title;
+                break;
+            }
+        if (label.isEmpty())
+            return;
         if (!list.removeOne(label))
             list.append(label);
         QSettings().setValue("commands/pinned", list);
@@ -506,6 +518,7 @@ void Window::menuEditor() {
     layout.addWidget(&search);
     QTreeWidget rows;
     rows.setHeaderLabels({tr("Command"), tr("Menu"), tr("Show"), tr("Order"), tr("Toolbar")});
+    rows.setRootIsDecorated(false);
     rows.setColumnWidth(0, 370);
     layout.addWidget(&rows);
     auto draft = QSettings().value("ui/commandLayout").toMap();
@@ -591,6 +604,7 @@ class PanelPickerPopup final : public QDialog {
 } // namespace
 void Window::panelSwitcher() {
     auto *popup = new PanelPickerPopup(this);
+    popup->setObjectName("PanelPicker");
     popup->setWindowTitle(tr("Panels"));
     popup->resize(420, 420);
     auto *layout = new QVBoxLayout(popup);

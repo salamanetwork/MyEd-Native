@@ -1,5 +1,9 @@
 #include "window.hpp"
 #include <QAction>
+#include <QComboBox>
+#include <QDialog>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QSet>
@@ -83,6 +87,37 @@ bool Window::verifyRefinedUx(QApplication &app) {
     if (!found)
         return false;
     if (Document::detect(".gitignore") != "Git Ignore")
+        return false;
+    // Reopening a category must update the existing modeless Command Center.
+    commandCenter("Git");
+    auto *center = findChild<QDialog *>("CommandCenter");
+    if (!center || center->isModal())
+        return false;
+    auto *category = center->findChild<QComboBox *>("CommandCategory");
+    auto *search = center->findChild<QLineEdit *>("CommandSearch");
+    if (!category || !search || category->currentData().toString() != "Git")
+        return false;
+    search->setText("gitignore");
+    commandCenter("Selection");
+    if (category->currentData().toString() != "Selection" || !search->text().isEmpty())
+        return false;
+    center->close();
+    // Panel chooser is a dismissible popup, and its checkbox toggles the native panel action.
+    panelSwitcher();
+    auto *picker = findChild<QDialog *>("PanelPicker");
+    auto *panels = picker ? picker->findChild<QListWidget *>() : nullptr;
+    if (!picker || !(picker->windowFlags() & Qt::Popup) || !panels || !panels->count())
+        return false;
+    auto *row = panels->item(0);
+    const auto previous = row->checkState();
+    row->setCheckState(previous == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    if (row->checkState() == previous)
+        return false;
+    row->setCheckState(previous);
+    QPointer<QDialog> guard = picker;
+    picker->hide();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (guard)
         return false;
     QTextDocument text;
     Syntax syntax(&text);
