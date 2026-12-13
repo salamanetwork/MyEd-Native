@@ -2,6 +2,7 @@
 #include "index_process.hpp"
 #include "stability.hpp"
 #include "window.hpp"
+#include <QCheckBox>
 #include <QDialog>
 #include <QEventLoop>
 #include <QFile>
@@ -251,7 +252,7 @@ bool Window::verifyStabilityUi(QApplication &app) {
     QPointer<QDialog> center = findChild<QDialog *>("StabilityCenter");
     if (!center || center->isModal())
         return false;
-    auto *tree = center->findChild<QTreeWidget *>();
+    auto *tree = center->findChild<QCheckBox *>();
     if (!tree)
         return false;
     tree->setFocus();

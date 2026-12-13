@@ -277,6 +277,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("workspace/roots",workspaceRoots);
         }
         }
+        if(Stability::safeMode())for(auto *doc:documents)if(!doc->recoveryPath.isEmpty())QFile::remove(doc->recoveryPath);
         if(taskGraph)taskGraph->stop();
         if (debugger) debugger->disconnectSession(!debugAttached);
         console.stop();

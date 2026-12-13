@@ -151,7 +151,7 @@ class ExtensionHost : public QObject {
         connect(&startup, &QTimer::timeout, this, [this] {
             fail("Extension initialization timed out.");
         });
-        watchdog.setInterval(100);
+        watchdog.setInterval(qBound(25, this->manifest.commandMs / 4, 1000));
         connect(&watchdog, &QTimer::timeout, this, [this] {
             const auto now = QDateTime::currentMSecsSinceEpoch();
             for (auto id : pending.keys())
