@@ -10,4 +10,9 @@
 
 توجد حزمة Debug-Symbols منفصلة تحتوي MyEd.pdb وMyEd.exe المطابق له، لتظهر أسماء دوال التطبيق في Call Stack عند بلاغ لاحق. لا تتضمن رموز DLL الخاصة بـQt.
 
-نتيجة البناء والفحص تُسجل في FEATURE_STATUS.md عند اكتمال التشغيل. يلزم إعادة تجربة نفس الكومبو على جهاز المستخدم لتأكيد زوال البلاغ الأصلي؛ نجاح الاختبار الآلي لا يساوي إثبات تطابق عنوان الاستثناء القديم.
+نجح بناء ويندوز واختبار native_smoke واختبار panel_popup_smoke على منصة windows الفعلية في [التشغيل 49100752089](https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089) بتاريخ 2026-12-13. نجح الاختباران 2/2 في 6.73 ثانية، للمصدر `d7734e20b353f258b42754c1e1de31354f5c4929`.
+
+- [تحميل Setup 0.6.2 داخل ZIP](https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089/artifacts/16669829838)
+- [تحميل MyEd.pdb وMyEd.exe المطابقين](https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089/artifacts/16670303582)
+
+بعد تثبيت 0.6.2، أعد تجربة Tools → Tests and Coverage → Open Test Explorer ثم افتح قائمة نوع الاختبار، وهي الخطوة التي سببت البلاغ. يلزم إعادة تجربة نفس الكومبو على جهاز المستخدم لتأكيد زوال البلاغ الأصلي؛ نجاح الاختبار الآلي لا يساوي إثبات تطابق عنوان الاستثناء القديم.

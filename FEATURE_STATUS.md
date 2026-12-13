@@ -124,4 +124,14 @@ Qt deployment emitted the same nonfatal dxcompiler/dxil and VCINSTALLDIR discove
 
 User reported 0xC0000005 reading 0xFFFFFFFFFFFFFFFF in Qt6Widgets.dll in 0.6.1 when opening the Test Explorer backend combo (before Discover). The address-only stack has no matching symbols and does not establish an exact source frame.
 
-Removed synchronous dock stylesheet changes from QApplication::focusChanged; focus indication is painted by the title bar with queued repaint notifications. Added cleanup of toolbar-owned rail callbacks on dock destruction and reused/toggled one Test Explorer per project root. Windows compilation and the new native-Windows panel_popup_smoke are pending. Matching MyEd.pdb/executable artifacts are now generated for subsequent crash diagnosis. No claim of reproducing the user's exact exception has been made.
+Removed synchronous dock stylesheet changes from QApplication::focusChanged; focus indication is painted by the title bar with queued repaint notifications. Added cleanup of toolbar-owned rail callbacks on dock destruction and reused/toggled one Test Explorer per project root. Windows x64 compilation, native_smoke, the new panel_popup_smoke using QT_QPA_PLATFORM=windows, deployment and installer packaging passed on 2026-12-13 in run 49100752089 for source commit d7734e20b353f258b42754c1e1de31354f5c4929. native_smoke took 5.86s; panel_popup_smoke took 0.82s; total CTest time was 6.73s (2/2 tests passed). The source tree was checked against the local tree with no mismatches. The initial compile attempt exposed a common-pointer-type deduction error after introducing the title-bar subclass; that error was fixed before this successful run. Matching MyEd.pdb/executable artifacts are now generated for subsequent crash diagnosis. No claim of reproducing the user's exact exception has been made.
+
+
+0.6.2 downloads:
+- Build: https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089
+- Setup artifact 16669829838: https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089/artifacts/16669829838
+- Setup ZIP 17,666,126 bytes; SHA256 6b6e5f372766a235c7bc8f70c8d32a7c7a94627a1c6aec870187b414cf8ef2f6
+- Matching app symbols/executable artifact 16670303582: https://github.com/salamanetwork/MyEd-Native/actions/runs/49100752089/artifacts/16670303582
+- Symbols ZIP 9,904,792 bytes; SHA256 d350224375d2f79082007e9f2b2a5a417c42152381f9c8bc03cf068fe43e021e
+
+The native panel regression exercises 24 backend-combo cycles with focus indication on/off, floating/redocking, close/reopen, single-instance toggling and rail deletion. These tests do not run Python discovery or project tests. Confirmation of the user's original unsymbolized exception on their own Windows installation remains pending. Nonfatal Qt deployment dxcompiler/dxil and VCINSTALLDIR discovery warnings are unchanged from earlier builds. main remains unchanged.

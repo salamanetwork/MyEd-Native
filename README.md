@@ -4,6 +4,8 @@ MyEd is a C++20 and Qt Widgets editor for source code and Markdown.
 
 Development version: **0.6.2**, stability fix for batch **251–275**. See the [Arabic usage and acceptance guide](docs/BATCH_251_275_AR.md) and [validation status](FEATURE_STATUS.md). Language servers, debug adapters, Git and project test tools are installed separately.
 
+0.6.2 removes dock restyling from focus-change callbacks and adds a native-Windows combo popup/lifecycle regression. See the [Arabic stability fix notes](docs/FIX_0_6_2_AR.md).
+
 ## Source layout
 
 | File or group | Responsibility |
