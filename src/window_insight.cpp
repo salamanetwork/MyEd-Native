@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QProcess>
 #include <QStringConverter>
+#include "search_utilities.hpp"
 
 static QJsonObject positionOf(Editor *editor) {
     const auto cursor = editor->textCursor(); return {{"line", cursor.blockNumber()}, {"character", cursor.positionInBlock()}};
@@ -311,9 +312,11 @@ void Window::showWorkspaceSymbols() {
         rows->clear(); const int token = ++*generation; const auto term = query->text().trimmed(); if (term.size() < 2) { feedback->setText(tr("Enter at least two characters.")); return; }
         const QPointer<QDialog> safe(dialog); const auto clients = outline.clients(); auto pending = std::make_shared<int>(0);
         for (auto *client : clients) if (client->initialized() && client->supports("workspaceSymbolProvider")) {
-            ++*pending; client->request("workspace/symbol", {{"query", term}}, "workspaceSymbolProvider", [this, safe, rows, feedback, generation, token, pending](const QJsonObject &r) {
+            ++*pending; client->request("workspace/symbol", {{"query", term}}, "workspaceSymbolProvider", [this, safe, rows, feedback, generation, token, pending, term](const QJsonObject &r) {
                 if (!safe || token != *generation) return; --*pending;
-                for (const auto &v : r.value("result").toArray()) { if (rows->count() >= 3000) break; const auto entry = v.toObject(), location = entry.value("location").toObject(); if (!location.contains("range")) continue; auto *row = new QListWidgetItem(entry.value("name").toString() + "  ·  " + QUrl(location.value("uri").toString()).toLocalFile(), rows); row->setData(Qt::UserRole, location); }
+                for (const auto &v : r.value("result").toArray()) { if (rows->count() >= 3000) break; const auto entry = v.toObject(), location = entry.value("location").toObject(); if (!location.contains("range")) continue; auto *row = new QListWidgetItem(entry.value("name").toString() + "  ·  " + QUrl(location.value("uri").toString()).toLocalFile(), rows); row->setData(Qt::UserRole, location); row->setData(Qt::UserRole + 1, SearchUtilities::fuzzyScore(entry.value("name").toString(), term)); }
+                QList<QListWidgetItem *> sorted; while (rows->count()) sorted.append(rows->takeItem(0));
+                std::stable_sort(sorted.begin(), sorted.end(), [](auto *a, auto *b) { return a->data(Qt::UserRole + 1).toInt() > b->data(Qt::UserRole + 1).toInt(); }); for (auto *row : sorted) rows->addItem(row);
                 feedback->setText(tr("%1 results · %2 requests pending").arg(rows->count()).arg(*pending));
             }, false);
         }

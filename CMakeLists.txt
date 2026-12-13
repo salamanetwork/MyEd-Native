@@ -1,7 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.5.0 LANGUAGES CXX)
+project(MyEdNative VERSION 0.6.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+add_library(myed_vterm STATIC third_party/libvterm/src/encoding.c third_party/libvterm/src/keyboard.c third_party/libvterm/src/mouse.c third_party/libvterm/src/parser.c third_party/libvterm/src/pen.c third_party/libvterm/src/screen.c third_party/libvterm/src/state.c third_party/libvterm/src/unicode.c third_party/libvterm/src/vterm.c)
+target_include_directories(myed_vterm PUBLIC third_party/libvterm/include PRIVATE third_party/libvterm/src)
+if(MSVC)
+  target_compile_definitions(myed_vterm PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets PrintSupport)
 qt_standard_project_setup()
 configure_file(src/version.hpp.in generated/version.hpp @ONLY)
@@ -9,6 +16,9 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/window_recovery.cpp
+  src/window_git.cpp
+  src/batch151_tests.cpp
   src/window_insight.cpp
   src/window_advanced_search.cpp
   src/insight_tests.cpp
@@ -35,7 +45,7 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/window_workspace.cpp
 )
 target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(MyEd PRIVATE Qt6::Widgets Qt6::PrintSupport)
+target_link_libraries(MyEd PRIVATE Qt6::Widgets Qt6::PrintSupport myed_vterm)
 if(MSVC)
   target_compile_options(MyEd PRIVATE /utf-8)
 endif()
@@ -51,6 +61,7 @@ foreach(font_file FiraCode-Medium.ttf FiraCode-LICENSE.txt)
     install(FILES "src/${font_file}" DESTINATION bin/fonts)
   endif()
 endforeach()
+install(FILES third_party/libvterm/LICENSE DESTINATION share/MyEd/licenses/libvterm)
 install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md DESTINATION share/MyEd/docs)
 install(TARGETS MyEd RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTED_PLATFORM_ERROR)

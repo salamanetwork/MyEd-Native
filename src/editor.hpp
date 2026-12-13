@@ -505,6 +505,8 @@ public:
     void refreshInsightDecorations() { markLine(); viewport()->update(); }
     bool scopeHighlight = false, stickyScope = false, actionsAvailable = false;
     std::function<void()> requestCodeActions;
+    QMap<int,int> gitMarkers; std::function<void(int)> gitLineActivated;
+    void updateGitMarkers(const QMap<int,int> &markers) { gitMarkers = markers; gutter.update(); }
 
     int zoom = 0;
 
@@ -1042,9 +1044,13 @@ private:
     protected:
         void paintEvent(QPaintEvent *) override {
             owner->paintNumbers(this);
+            QPainter marker(this); auto block = owner->firstVisibleBlock();
+            while (block.isValid()) { const int top = qRound(owner->blockBoundingGeometry(block).translated(owner->contentOffset()).top()); if (top > height()) break; const int kind = owner->gitMarkers.value(block.blockNumber()); if (kind && block.isVisible()) marker.fillRect(0, top, 4, qMax(3, qRound(owner->blockBoundingRect(block).height())), kind == 1 ? QColor("#3fb950") : kind == 2 ? QColor("#58a6ff") : QColor("#f85149")); block = block.next(); }
+
             if (owner->actionsAvailable) { QPainter p(this); p.setPen(Qt::NoPen); p.setBrush(palette().color(QPalette::Highlight)); p.drawEllipse(QPoint(6, owner->cursorRect().center().y()), 4, 4); }
         }
         void mousePressEvent(QMouseEvent *event) override {
+            if (event->position().x() < 5 && owner->gitLineActivated) { const int line = owner->cursorForPosition(QPoint(0, event->position().y())).blockNumber(); if (owner->gitMarkers.contains(line)) owner->gitLineActivated(line); return; }
             if (event->position().x() < 14 && qAbs(event->position().y() - owner->cursorRect().center().y()) < owner->fontMetrics().height() && owner->actionsAvailable && owner->requestCodeActions) owner->requestCodeActions();
         }
     private:

@@ -248,7 +248,8 @@ void Window::closeEvent(QCloseEvent *event) {
         QStringList projectPaths;
         for (const auto &project : projects) projectPaths.append(project.file);
         for (int i = 0; i < tabs.count(); ++i) {
-            const auto *doc = static_cast<Document *>(tabs.widget(i));
+            auto *doc = static_cast<Document *>(tabs.widget(i));
+            rememberEditorState(doc);
             if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
         }
         const auto sessionKey = QStringLiteral("editorSessions/%1")
@@ -463,8 +464,11 @@ static QDir recoveryFolder() {
 }
 
 void Window::checkpoint(Document *doc) {
-    if (!doc->isDirty()) return;
+    if (!doc->isDirty()) { if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath); doc->setProperty("checkpointHash", QVariant()); return; }
+    if (!QSettings().value("recovery/enabled", true).toBool()) return;
     const auto text = doc->source->toPlainText();
+    const auto hash = QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256);
+    if (doc->property("checkpointHash").toByteArray() == hash) return;
     if (text.size() > 2 * 1024 * 1024) return;
     const auto folder = recoveryFolder();
     if (!QDir().mkpath(folder.absolutePath())) return;
@@ -473,35 +477,16 @@ void Window::checkpoint(Document *doc) {
     const auto bytes = QJsonDocument(QJsonObject{{"path", doc->path}, {"text", text}, {"encoding", doc->encodingName},
         {"eol", QString::fromLatin1(doc->lineEnding)}, {"bom", doc->utf8Bom}}).toJson(QJsonDocument::Compact);
     QSaveFile output(doc->recoveryPath);
-    if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size()) output.commit();
+    if (output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() && output.commit()) doc->setProperty("checkpointHash", hash);
 }
 
 void Window::recoverDocuments() {
     const auto folder = recoveryFolder();
     const auto paths = folder.entryList({"*.json"}, QDir::Files | QDir::NoSymLinks);
     if (paths.isEmpty()) return;
-    if (QMessageBox::question(this, tr("Restore unsaved work"),
-        tr("Open available recovery snapshots as unsaved copies?")) != QMessageBox::Yes) return;
-    for (const auto &name : paths.mid(0, 30)) {
-        const auto file = folder.filePath(name);
-        QFile input(file);
-        if (!input.open(QIODevice::ReadOnly) || input.size() > 16 * 1024 * 1024) continue;
-        const auto data = QJsonDocument::fromJson(input.readAll()).object();
-        if (!data.value("text").isString()) continue;
-        addDocument({}, data.value("text").toString());
-        auto *doc = current();
-        doc->encodingName = data.value("encoding").toString("UTF-8");
-        doc->lineEnding = data.value("eol").toString("\n").toLatin1();
-        if (doc->lineEnding != "\n" && doc->lineEnding != "\r" && doc->lineEnding != "\r\n") doc->lineEnding = "\n";
-        doc->utf8Bom = data.value("bom").toBool();
-        doc->recoveryPath = file;
-        doc->markRecovered();
-        doc->record(tr("Recovered from a previous session"));
-        label(doc);
-        const auto original = QFileInfo(data.value("path").toString()).fileName();
-        if (!original.isEmpty()) tabs.setTabText(tabs.currentIndex(), tr("Recovered %1*").arg(original));
-    }
+    recoveryCenter(false);
 }
+
 bool Window::writeDefinition(const QString &path, const QJsonObject &definition) {
         QSaveFile out(path);
         const auto data = QJsonDocument(definition).toJson();

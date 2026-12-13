@@ -19,6 +19,7 @@ class QCheckBox;
 class QMenu;
 class QToolBar;
 class ExtensionHost;
+struct DiskWatchState;
 
 struct Project { QString file; QString name; QString root; };
 
@@ -107,10 +108,26 @@ private:
     void importSyntax();
     void transformSelection(const std::function<QString(QString)> &transform);
     void showGit();
+    void showGitConflict(const QString &root, const QString &relative);
+    void refreshGitMarkers();
+    QString gitMarkerStamp;
+    QTimer gitMarkerTimer;
+    bool gitMarkerBusy = false;
     void findReferences();
     void requestRename();
     bool previewRename(const QJsonObject &response);
     void showReferences(const QJsonArray &locations);
+    void addRecoveryTools(QMenu *file, QMenu *tools);
+    void recoveryCenter(bool history = false);
+    void sessionBrowser();
+    void reviewExternalChange(Document *doc);
+    void rememberEditorState(Document *doc);
+    void restoreEditorState(Document *doc);
+    void configureRecovery();
+    QTimer recoverySweep, diskWatchTimer;
+    QHash<QString,QByteArray> externalChanges;
+    QHash<QString,QString> diskStamps;
+    std::shared_ptr<DiskWatchState> diskWatch;
     void checkpoint(Document *doc);
     void recoverDocuments();
     void runProjectTask(bool build, bool configure = false);
@@ -160,6 +177,8 @@ private:
     void formatCode(bool changedOnly);
     void previewText(Document *doc, const QString &before, const QString &after, const QString &title);
     void showAdvancedSearch();
+    void pinSearchResults(QTreeWidget *rows);
+    QTabWidget *searchResultTabs = nullptr;
     void showWorkspaceSymbols();
     QLabel *breadcrumbLabel = nullptr;
     QToolBar *breadcrumbBar = nullptr;

@@ -981,6 +981,8 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         addTaskTools(tools);
         addExtensionTools(tools);
         addInsightTools(go, view, lsp, tools);
+        addRecoveryTools(file, tools);
+        gitMarkerTimer.setInterval(1000); connect(&gitMarkerTimer, &QTimer::timeout, this, [this] { refreshGitMarkers(); }); gitMarkerTimer.start();
         auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
         connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
             syntax->clear();

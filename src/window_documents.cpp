@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "project_preferences.hpp"
+#include "recovery_store.hpp"
 
 #include <QDialog>
 #include <QListWidget>
@@ -68,10 +69,10 @@ void Window::addDocument(const QString &path, const QString &text) {
         };
         connect(&doc->previewRefresh, &QTimer::timeout, this, [this, doc] { if (current() == doc) refreshMarkdownContents(); });
         doc->recoveryTimer.setSingleShot(true);
-        doc->recoveryTimer.setInterval(1000);
+        doc->recoveryTimer.setInterval(qBound(1, QSettings().value("recovery/debounceSeconds", 2).toInt(), 60) * 1000);
         connect(&doc->recoveryTimer, &QTimer::timeout, doc, [this, doc] { checkpoint(doc); });
         connect(doc->source->document(), &QTextDocument::contentsChanged, doc, [doc] {
-            if (doc->isDirty() && !doc->recoveryTimer.isActive()) doc->recoveryTimer.start();
+            if (!doc->recoveryTimer.isActive()) doc->recoveryTimer.start();
         });
         doc->source->applyFont(codeFont());
         doc->source->refreshSyntax();
@@ -280,6 +281,13 @@ void Window::openFile(const QString &path, bool report) {
                 return;
             }
         }
+        const auto fileIdentity = RecoveryStore::identity(path);
+        for (int i = 0; i < tabs.count(); ++i) if (!fileIdentity.isEmpty() && fileIdentity == RecoveryStore::identity(static_cast<Document *>(tabs.widget(i))->path)) { tabs.setCurrentIndex(i); return; }
+        if (QSettings().value("recovery/warnOtherWindow", true).toBool()) for (const auto &window : windowRegistry()) if (window && window != this) for (int i = 0; i < window->tabs.count(); ++i) {
+            auto *peer = static_cast<Document *>(window->tabs.widget(i)); if (!peer->path.isEmpty() && !fileIdentity.isEmpty() && RecoveryStore::identity(peer->path) == fileIdentity) {
+                QMessageBox box(QMessageBox::Question, tr("File Already Open"), tr("This file is open in another MyEd window."), QMessageBox::NoButton, this); auto *focus = box.addButton(tr("Focus Existing Window"), QMessageBox::AcceptRole); auto *independent = box.addButton(tr("Open Independently"), QMessageBox::ActionRole); box.addButton(QMessageBox::Cancel); box.exec(); if (box.clickedButton() == focus) { window->tabs.setCurrentWidget(peer); window->show(); window->raise(); window->activateWindow(); return; } if (box.clickedButton() != independent) return;
+            }
+        }
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly) || file.size() > 8 * 1024 * 1024) {
             if (report) problem(tr("Could not read file, or it exceeds 8 MiB: %1").arg(path));
@@ -307,6 +315,7 @@ void Window::openFile(const QString &path, bool report) {
         else if (text.contains('\r')) current()->lineEnding = "\r";
         current()->markSaved();
         current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+        restoreEditorState(current());
     }
 
 bool Window::save(Document *doc, bool as) {
@@ -357,10 +366,14 @@ bool Window::save(Document *doc, bool as) {
         QStringEncoder encoder(*codec, writeBom ? QStringConverter::Flags(QStringConverter::Flag::WriteBom) : QStringConverter::Flags{});
         const QByteArray bytes = encoder(text);
         if (encoder.hasError()) { problem(tr("Some characters cannot be represented in this encoding. Choose UTF-8. Nothing was written.")); return false; }
+        QString historyError;
+        QFile previous(path); if (previous.open(QIODevice::ReadOnly) && previous.size() <= 8 * 1024 * 1024) RecoveryStore::remember(QFileInfo(path).absoluteFilePath(), previous.readAll(), historyError); previous.close();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-            problem(file.errorString());
-            return false;
+            checkpoint(doc); QMessageBox failure(QMessageBox::Warning, tr("Save Failed"), file.errorString() + tr("\nA recovery snapshot was attempted. The original file was not replaced."), QMessageBox::NoButton, this); auto *retry = failure.addButton(tr("Retry"), QMessageBox::AcceptRole); auto *copy = failure.addButton(tr("Save a Copy"), QMessageBox::ActionRole); failure.addButton(QMessageBox::Cancel); failure.exec();
+            if (failure.clickedButton() == retry) return save(doc, as); if (failure.clickedButton() == copy) return save(doc, true); return false;
         }
+        RecoveryStore::remember(QFileInfo(path).absoluteFilePath(), bytes, historyError);
+        if (!historyError.isEmpty()) statusBar()->showMessage(tr("Saved; local history could not be updated: %1").arg(historyError), 8000);
         doc->utf8Bom = writeBom;
         const auto previousPath = doc->path;
         doc->path = QFileInfo(path).canonicalFilePath();
@@ -463,7 +476,8 @@ void Window::closeTab(int index, bool confirmChanges) {
             if (panel == doc || panel->referencesDocument(doc)) panel->closeCodeSplit();
         }
         if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);
-        tabs.removeTab(index);
+        rememberEditorState(static_cast<Document *>(tabs.widget(index)));
+    tabs.removeTab(index);
         doc->deleteLater();
     }
 
@@ -569,106 +583,3 @@ void Window::runTaskCommand(const QString &command, const QByteArray &input) {
     if (!console.setInput(input) || !console.run(command)) statusBar()->showMessage(tr("A task is already running or the shell is unavailable."), 4000);
 }
 
-void Window::showGit() {
-    const auto git = QStandardPaths::findExecutable("git");
-    const auto directory = !activeRoot.isEmpty() ? activeRoot
-        : current() && !current()->path.isEmpty() ? QFileInfo(current()->path).absolutePath() : QString();
-    if (git.isEmpty() || directory.isEmpty()) {
-        problem(tr("Open a Git project and make sure Git is installed."));
-        return;
-    }
-    const auto execute = [&](const QString &cwd, const QStringList &args, QByteArray &out) {
-        QProcess process;
-        process.setWorkingDirectory(cwd);
-        process.start(git, args);
-        if (!process.waitForFinished(3000)) {
-            process.kill();
-            process.waitForFinished(500);
-            out = "Git timed out.";
-            return false;
-        }
-        const bool success = process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
-        out = success ? process.readAllStandardOutput() : process.readAllStandardError();
-        return success;
-    };
-    QByteArray bytes;
-    if (!execute(directory, {"rev-parse", "--show-toplevel"}, bytes)) {
-        problem(tr("This folder is not inside a Git repository."));
-        return;
-    }
-    const QString root = QString::fromUtf8(bytes.trimmed());
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Git Project Status"));
-    dialog.resize(670, 445);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *branch = new QLabel(&dialog);
-    auto *files = new QListWidget(&dialog);
-    files->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    layout->addWidget(branch);
-    layout->addWidget(files);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    auto *refresh = buttons->addButton(tr("Refresh"), QDialogButtonBox::ActionRole);
-    auto *diff = buttons->addButton(tr("Compare File"), QDialogButtonBox::ActionRole);
-    auto *stage = buttons->addButton(tr("Stage Selected"), QDialogButtonBox::ActionRole);
-    auto *commit = buttons->addButton(tr("Commit Staged…"), QDialogButtonBox::ActionRole);
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    const auto reload = [&] {
-        files->clear();
-        if (execute(root, {"branch", "--show-current"}, bytes))
-            branch->setText(tr("Branch: %1").arg(bytes.trimmed().isEmpty() ? tr("Detached HEAD") : QString::fromUtf8(bytes.trimmed())));
-        if (!execute(root, {"status", "--porcelain=v1", "-z", "--untracked-files=all"}, bytes)) {
-            branch->setText(QString::fromUtf8(bytes));
-            return;
-        }
-        const auto records = bytes.split('\0');
-        for (qsizetype i = 0; i < records.size(); ++i) {
-            const auto &record = records.at(i);
-            if (record.size() < 4) continue;
-            const auto state = record.left(2);
-            const auto path = QString::fromUtf8(record.mid(3));
-            auto *item = new QListWidgetItem(QString::fromUtf8(state) + "  " + path, files);
-            item->setData(Qt::UserRole, path);
-            if (state.contains('R') || state.contains('C')) {
-                if (++i < records.size()) item->setData(Qt::UserRole + 1, QString::fromUtf8(records.at(i)));
-            }
-        }
-    };
-    connect(refresh, &QPushButton::clicked, &dialog, reload);
-    connect(stage, &QPushButton::clicked, &dialog, [&] {
-        QStringList args{"--literal-pathspecs", "add", "--"};
-        for (auto *item : files->selectedItems()) {
-            args.append(item->data(Qt::UserRole).toString());
-            const auto original = item->data(Qt::UserRole + 1).toString();
-            if (!original.isEmpty()) args.append(original);
-        }
-        if (args.size() == 3) return;
-        if (!execute(root, args, bytes)) QMessageBox::warning(&dialog, tr("Git Stage"), QString::fromUtf8(bytes));
-        reload();
-    });
-    connect(commit, &QPushButton::clicked, &dialog, [&] {
-        if (!execute(root, {"diff", "--cached", "--stat"}, bytes) || bytes.trimmed().isEmpty()) {
-            QMessageBox::information(&dialog, tr("Git Commit"), tr("No staged changes."));
-            return;
-        }
-        bool ok = false;
-        const auto message = QInputDialog::getText(&dialog, tr("Commit Staged Changes"),
-            QString::fromUtf8(bytes.left(2000)) + "\n" + tr("Commit message"), QLineEdit::Normal, {}, &ok).trimmed();
-        if (!ok || message.isEmpty()) return;
-        if (!execute(root, {"commit", "-m", message}, bytes))
-            QMessageBox::warning(&dialog, tr("Git Commit"), QString::fromUtf8(bytes));
-        reload();
-    });
-    const auto compare = [&] {
-        auto *item = files->currentItem();
-        if (!item) return;
-        const auto path = QFileInfo(QDir(root).filePath(item->data(Qt::UserRole).toString()));
-        if (!path.isFile()) return;
-        openFile(path.absoluteFilePath());
-        if (current() && current()->path == path.canonicalFilePath()) compareDocument("head");
-    };
-    connect(diff, &QPushButton::clicked, &dialog, compare);
-    connect(files, &QListWidget::itemActivated, &dialog, [&] { compare(); });
-    reload();
-    dialog.exec();
-}

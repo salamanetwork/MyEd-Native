@@ -19,10 +19,12 @@
 int verifyParallelLanguageServers(QApplication &app);
 int verifyExtensionsAndTasks(QApplication &app);
 int verifyInsightTools(QApplication &app);
+int verifyBatch151Tools();
 int runSmokeTests(QApplication &app, Window &window) {
     if (const int failure = verifyParallelLanguageServers(app)) return failure;
     if (const int failure = verifyExtensionsAndTasks(app)) return failure;
     if (const int failure = verifyInsightTools(app)) return failure;
+    if (const int failure = verifyBatch151Tools()) return failure;
     const auto headingValues = MarkdownTools::headings("# First\n```\n# Not a heading\n```\nSecond\n======\n");
     if (headingValues.size() != 2 || headingValues.at(1).line != 4) return 111;
     const auto tableValues = MarkdownTools::tables("| Name | Value |\n| --- | :---: |\n| a\\|b | c |\n");

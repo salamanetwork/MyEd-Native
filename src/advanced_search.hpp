@@ -1,5 +1,6 @@
 #pragma once
 #include "code_structure.hpp"
+#include "search_utilities.hpp"
 #include "project_files.hpp"
 #include <QRegularExpression>
 #include <QByteArray>
@@ -9,10 +10,11 @@ namespace AdvancedSearch {
 struct Match { int start, length, line, column; QString before, after; };
 struct File { QString path, text; QByteArray original; QList<Match> matches; bool open = false; };
 struct Source { QString text, language; int first = 0, last = -1; };
-struct Options { QString root, needle, replacement, patterns = "*", language; QStringList excluded; int scope = 0; bool regex = false, matchCase = false, whole = false, skipNonCode = false, dotAll = false, honorGit = true; QHash<QString,Source> buffers; QHash<QString,QString> languages; QSet<QString> modified; };
+struct Options { QString root, needle, replacement, patterns = "*", language; QStringList excluded; int scope = 0; bool ignoreMarks = false, normalizeArabic = false, namesOnly = false; qint64 maximumBytes = 2 * 1024 * 1024; QString folderFilter; bool regex = false, matchCase = false, whole = false, skipNonCode = false, dotAll = false, honorGit = true; QHash<QString,Source> buffers; QHash<QString,QString> languages; QSet<QString> modified; };
 struct State { std::shared_ptr<std::atomic_bool> cancel = std::make_shared<std::atomic_bool>(false); std::atomic_bool done{false}; std::atomic_int examined{0}, found{0}; std::mutex mutex; QList<File> pending; QString error; bool limited = false; };
 inline QRegularExpression expression(const Options &o) {
-    auto pattern = o.regex ? o.needle : QRegularExpression::escape(o.needle);
+    const auto needle = SearchUtilities::normalize(o.needle, o.ignoreMarks, o.normalizeArabic).text;
+    auto pattern = o.namesOnly && !o.regex ? QRegularExpression::wildcardToRegularExpression(needle) : o.regex ? needle : QRegularExpression::escape(needle);
     if (o.whole) pattern = "(?<![\\p{L}\\p{N}_])(?:" + pattern + ")(?![\\p{L}\\p{N}_])";
     pattern = "(*LIMIT_MATCH=100000)(*LIMIT_DEPTH=1000)" + pattern;
     auto flags = QRegularExpression::UseUnicodePropertiesOption | QRegularExpression::MultilineOption;
@@ -34,13 +36,15 @@ inline QString replacementFor(const QString &replacement, const QRegularExpressi
 }
 inline QList<Match> find(const QString &text, const Source &source, const Options &o, const QRegularExpression &pattern, int limit, const std::shared_ptr<std::atomic_bool> &cancel) {
     QList<Match> result; const auto clean = o.skipNonCode ? CodeStructure::mask(text, source.language) : QString();
-    auto matches = pattern.globalMatch(text, source.first); int line = text.left(source.first).count('\n'), last = source.first; int lineStart = source.first > 0 ? text.lastIndexOf('\n', source.first - 1) + 1 : 0;
+    const auto normalized = SearchUtilities::normalize(text, o.ignoreMarks, o.normalizeArabic);
+    int normalizedFirst = 0; while (normalizedFirst < normalized.text.size() && normalized.offsets[normalizedFirst] < source.first) ++normalizedFirst;
+    auto matches = pattern.globalMatch(normalized.text, normalizedFirst); int line = text.left(source.first).count('\n'), last = source.first; int lineStart = source.first > 0 ? text.lastIndexOf('\n', source.first - 1) + 1 : 0;
     while (matches.hasNext() && result.size() < limit && !cancel->load()) {
-        const auto m = matches.next(); const int start = m.capturedStart(), length = m.capturedLength(); if (source.last >= 0 && start + length > source.last) break;
+        const auto m = matches.next(); const int start = normalized.offsets.value(m.capturedStart()), length = normalized.offsets.value(m.capturedEnd()) - start; if (source.last >= 0 && start + length > source.last) break;
         if (!length) continue;
         if (o.skipNonCode && clean.mid(start, length) != text.mid(start, length)) continue;
         const auto intervening = text.mid(last, start - last); line += intervening.count('\n'); const int newline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1; if (newline >= 0) lineStart = newline + 1; last = start;
-        result.append({start, length, line, start - lineStart, m.captured(), replacementFor(o.replacement, m, o.regex)});
+        result.append({start, length, line, start - lineStart, text.mid(start, length), replacementFor(o.replacement, m, o.regex)});
     }
     return result;
 }
@@ -62,8 +66,16 @@ inline void run(Options o, const std::shared_ptr<State> &state) {
         if (++state->examined > 15000 || state->found >= 5000 || retained > 32 * 1024 * 1024 || matchedFiles >= 500) { state->limited = true; break; }
         if (o.scope == 2 && !o.modified.contains(path)) continue;
         if (!QDir::match(o.patterns.split(';', Qt::SkipEmptyParts), QFileInfo(path).fileName())) continue;
+        if (!o.folderFilter.isEmpty() && !QDir(o.root).relativeFilePath(path).startsWith(o.folderFilter)) continue;
+        if (o.namesOnly) {
+            const auto name = QDir(o.root).relativeFilePath(path); const Source source{name, o.languages.value(QFileInfo(path).suffix().toLower(), "Text")};
+            if (!o.language.isEmpty() && source.language != o.language) continue;
+            const auto matches = find(name, source, o, regex, 1, state->cancel);
+            if (!matches.isEmpty()) { ++matchedFiles; ++state->found; const std::lock_guard<std::mutex> guard(state->mutex); state->pending.append({path, name, {}, matches, true}); }
+            continue;
+        }
         const bool open = o.buffers.contains(path); Source source = o.buffers.value(path); QByteArray bytes;
-        if (!open) { QFile f(path); if (f.size() > 2 * 1024 * 1024 || !f.open(QIODevice::ReadOnly)) continue; bytes = f.readAll(); QStringDecoder decode(QStringDecoder::Utf8); source.text = decode(bytes); if (decode.hasError() || source.text.contains(QChar::Null)) continue; source.language = o.languages.value(QFileInfo(path).suffix().toLower(), "Text"); }
+        if (!open) { QFile f(path); if (f.size() > o.maximumBytes || !f.open(QIODevice::ReadOnly)) continue; bytes = f.readAll(); QStringDecoder decode(QStringDecoder::Utf8); source.text = decode(bytes); if (decode.hasError() || source.text.contains(QChar::Null)) continue; source.language = o.languages.value(QFileInfo(path).suffix().toLower(), "Text"); }
         if (!o.language.isEmpty() && o.language != source.language) continue;
         const auto matches = find(source.text, source, o, regex, 5000 - state->found.load(), state->cancel); if (matches.isEmpty()) continue;
         retained += source.text.size() * 2 + bytes.size(); ++matchedFiles; state->found += matches.size();
