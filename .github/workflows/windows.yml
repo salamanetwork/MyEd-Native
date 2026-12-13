@@ -20,6 +20,8 @@ jobs:
       - id: compile
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Repeat Windows crash-helper regression
+        run: ctest --test-dir build -C Release --output-on-failure -R "^stability_smoke$" --repeat until-fail:5
       - name: Show performance measurements
         shell: pwsh
         run: Get-Content build/performance-baseline.json
