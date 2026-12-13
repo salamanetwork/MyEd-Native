@@ -311,13 +311,13 @@ void Window::scanWorkspace() {
             auto result = indexService->result;retryCanceled=result.canceled;
             delete indexService;indexService=nullptr;
             if (!result.canceled && runningIndexRoot == indexRoot) {
-                if(indexStatus)indexStatus->appendPlainText(tr("Indexed %1 files, reused %2, skipped %3. %4").arg(result.files).arg(result.reused).arg(result.skipped).arg(result.error));
+                const auto event=tr("Indexed %1 files, reused %2, skipped %3. %4").arg(result.files).arg(result.reused).arg(result.skipped).arg(result.error);indexEvents.append(event);indexEvents=indexEvents.mid(qMax(0,int(indexEvents.size())-100));if(indexStatus)indexStatus->appendPlainText(event);
                 projectSymbols = std::move(result.words);
                 if(!projectWatcher){projectWatcher=new QFileSystemWatcher(this);indexWatchDebounce.setSingleShot(true);indexWatchDebounce.setInterval(800);connect(projectWatcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});connect(projectWatcher,&QFileSystemWatcher::fileChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});indexSafetyPoll.setInterval(60000);connect(&indexSafetyPoll,&QTimer::timeout,this,[this]{if(!QSettings().value("index/watchEnabled",true).toBool()||(indexService&&!indexService->finished))return;indexRoot.clear();indexWorkspace();});connect(&indexWatchDebounce,&QTimer::timeout,this,[this]{indexRoot.clear();indexWorkspace();});}
                 const auto watched=projectWatcher->directories()+projectWatcher->files();if(!watched.isEmpty())projectWatcher->removePaths(watched);QStringList directories=result.directories.values();directories=directories.mid(0,4096);bool watchFailed=false;if(!directories.isEmpty())watchFailed=!projectWatcher->addPaths(directories).isEmpty();const auto files=result.watchedFiles.mid(0,4096);if(!files.isEmpty())watchFailed=(!projectWatcher->addPaths(files).isEmpty())||watchFailed;if(watchFailed||result.watchedFiles.size()>4096||result.directories.size()>4096)indexSafetyPoll.start();else indexSafetyPoll.stop();
                 statusBar()->showMessage(result.error.isEmpty()
                     ? tr("Project indexed · %1 files · %2 unchanged files reused").arg(result.files).arg(result.reused)
-                    : tr("Project indexed; cache could not be saved: %1").arg(result.error), 5000);
+                    : tr("Index completed with a limit or error: %1").arg(result.error), 5000);
             }
         } catch (const std::exception &error) {
             statusBar()->showMessage(tr("Indexing failed: %1").arg(QString::fromUtf8(error.what())), 5000);

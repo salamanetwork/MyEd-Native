@@ -299,6 +299,8 @@ void Window::languageAppearance() {
 void Window::applyLanguageAppearance(Document *doc) {
     if (!doc)
         return;
+    doc->source->applyFont(codeFont());
+    applyProjectEditorSettings(doc);
     const auto map = QSettings().value("languageAppearance/" + doc->language).toMap();
     if (!map.value("enabled").toBool()) {
         if (doc->property("myedLanguageOverrideApplied").toBool()) {

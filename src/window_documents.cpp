@@ -77,6 +77,7 @@ void Window::addDocument(const QString &path, const QString &text) {
         });
         doc->source->applyFont(codeFont());
         doc->source->refreshSyntax();
+        applyLanguageAppearance(doc);
         if (activeTabGroup != "*") {
             doc->setProperty("tabGroup", activeTabGroup);
             doc->setProperty("tabGroupColor", QSettings().value("tabs/groups").toMap().value(activeTabGroup));
@@ -393,6 +394,7 @@ bool Window::save(Document *doc, bool as) {
         QSettings().setValue("files/encoding/" + QString::fromLatin1(doc->path.toUtf8().toHex()), doc->encodingName);
         if (QFileInfo(previousPath).suffix() != QFileInfo(doc->path).suffix()) {
             doc->setLanguage(Document::detect(doc->path));
+            applyLanguageAppearance(doc);
             if (!doc->canPreview()) setMode(true, false);
         }
         updateEditorStatus();

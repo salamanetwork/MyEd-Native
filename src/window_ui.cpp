@@ -720,6 +720,7 @@ Window::Window() : outline(this) {
 void Window::selectSyntax(const QString &language) {
         if (auto *doc = current()) {
             doc->setLanguage(language);
+            applyLanguageAppearance(doc);
             if (!doc->canPreview()) setMode(true, false);
             else if (!doc->preview->isHidden()) doc->refresh();
             updateEditorStatus();
@@ -1599,6 +1600,7 @@ void Window::configureShortcuts(bool interactive) {
     });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    refresh();
     if (dialog.exec() != QDialog::Accepted) return;
     settings.setValue("keyboard/shortcuts", overrides);
     for (const auto &command : commands) {

@@ -98,6 +98,7 @@ private:
     QHash<QString, QSet<QString>> projectSymbols;
     IndexProcess *indexService=nullptr;
     QPlainTextEdit *indexStatus=nullptr;
+    QStringList indexEvents;
     std::shared_ptr<std::atomic_bool> indexCancel;
     std::shared_ptr<std::atomic_int> indexProgress;
     QString runningIndexRoot;

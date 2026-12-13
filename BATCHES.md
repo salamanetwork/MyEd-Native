@@ -298,5 +298,30 @@ Implementation and automated validation tracked in FEATURE_STATUS.md.
 274. Shortcut conflict listing
 275. Two-step keyboard shortcuts
 
-## Next batch
-276–300 remain planned; they are not included in 0.6.1.
+## 276–300: planned, not included in 0.6.1
+
+276. Full keyboard UI navigation
+277. Screen-reader labels
+278. Independently configurable hit-area sizes
+279. Reduced-motion preference
+280. Mixed Arabic/English direction
+281. Performance panel with memory CPU and background tasks
+282. Optional file-open and tab-switch timing
+283. Interface freeze detection and tracing
+284. Repeatable large-project benchmarks
+285. Explicit large-file reduced-feature mode
+286. Progressive file loading with responsive UI
+287. Cancel large-file opening or analysis
+288. Syntax highlighting line-length limit
+289. Reuse analysis while file content is unchanged
+290. Cache size inspection and cleanup in Settings
+291. Untrusted workspace mode blocking automatic tasks/extensions
+292. Preview project programs and commands before trust
+293. Warn about hidden Unicode and suspicious direction controls
+294. Highlight nonbreaking spaces and zero-width characters
+295. Preview and export a local crash report
+296. Optional update check with release notes before download
+297. Portable package independent of the installer
+298. Linux and macOS build and smoke CI alongside Windows
+299. Extension app/API version compatibility management
+300. Safe Mode with temporary settings and no extensions

@@ -17,13 +17,14 @@
 #include <future>
 #include <memory>
 #include <QThread>
-struct IndexPolicy { qint64 memoryBytes=128LL*1024*1024;QString pausePath;bool followSymlinks=false; };
+struct IndexPolicy { qint64 memoryBytes=128LL*1024*1024;QString pausePath;bool followSymlinks=false;int progressOffset=0; };
 inline IndexPolicy &indexPolicy(){static thread_local IndexPolicy p;return p;}
 inline void indexPausePoint(){while(!indexPolicy().pausePath.isEmpty()&&QFileInfo::exists(indexPolicy().pausePath))QThread::msleep(30);}
 
 struct ProjectIndexResult {
     QHash<QString, QSet<QString>> words;
     int files = 0, skipped = 0, reused = 0;
+    qint64 estimatedBytes=0;
     QSet<QString> directories;
     QStringList watchedFiles;
     bool canceled = false;
@@ -86,8 +87,9 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
                 if (collection.size() >= 100000) break;
                 collection.insert(word.toString());
             }
-            progress->store(++result.files);
+            progress->store(indexPolicy().progressOffset + ++result.files);
     }
+    result.estimatedBytes=budgetUsed;
     result.canceled = cancel->load();
     if (!result.canceled && !budgetReached) {
         QDir().mkpath(QFileInfo(cachePath).absolutePath());
@@ -103,13 +105,18 @@ inline ProjectIndexResult buildWorkspaceIndex(const QString &joinedRoots,const Q
     const QHash<QString,QString> &languages,const QStringList &excluded,bool honorGit,bool reveal,
     const std::shared_ptr<std::atomic_bool> &cancel,const std::shared_ptr<std::atomic_int> &progress) {
     ProjectIndexResult combined;
+    const auto totalBudget=indexPolicy().memoryBytes;
     for(const auto &root:joinedRoots.split('\n',Qt::SkipEmptyParts)) {
         if(cancel->load())break;if(QDir(root).isRoot()||QDir(root)==QDir::home())continue;
         const auto digest=QCryptographicHash::hash(root.toUtf8(),QCryptographicHash::Sha256).toHex();
+        indexPolicy().memoryBytes=qMax<qint64>(0,totalBudget-combined.estimatedBytes);indexPolicy().progressOffset=combined.files;
+        if(indexPolicy().memoryBytes<=0){combined.error+="Workspace index memory budget reached";break;}
         auto result=buildProjectIndex(root,QDir(cacheFolder).filePath(QString::fromLatin1(digest)+".json"),languages,excluded,honorGit,reveal,cancel,progress);
+        combined.estimatedBytes+=result.estimatedBytes;
         combined.files+=result.files;combined.skipped+=result.skipped;combined.directories.unite(result.directories);combined.watchedFiles+=result.watchedFiles;combined.reused+=result.reused;
         for(auto i=result.words.cbegin();i!=result.words.cend();++i){auto &words=combined.words[i.key()];for(const auto &word:i.value()){if(words.size()>=100000)break;words.insert(word);}}
         if(!result.error.isEmpty())combined.error+=root+": "+result.error+'\n';
     }
+    indexPolicy().memoryBytes=totalBudget;indexPolicy().progressOffset=0;
     combined.canceled=cancel->load();return combined;
 }

@@ -89,5 +89,21 @@ int verifyNextBatch(QApplication &app) {
             return 193;
     }
 #endif
+    QTemporaryDir rootA, rootB, budgetCache;
+    for (const auto &root : QStringList{rootA.path(), rootB.path()}) {
+        QFile f(QDir(root).filePath("sample.py"));
+        if (!f.open(QIODevice::WriteOnly))
+            return 194;
+        f.write("function_one function_two");
+    }
+    const auto oldBudget = indexPolicy().memoryBytes;
+    indexPolicy().memoryBytes = 2500;
+    auto stopped = std::make_shared<std::atomic_bool>(false);
+    auto progress = std::make_shared<std::atomic_int>(0);
+    const auto limited = buildWorkspaceIndex(rootA.path() + "\n" + rootB.path(), budgetCache.path(),
+                                             {{"py", "Python"}}, {}, false, false, stopped, progress);
+    indexPolicy().memoryBytes = oldBudget;
+    if (limited.files != 1 || limited.error.isEmpty() || progress->load() != 1)
+        return 195;
     return 0;
 }

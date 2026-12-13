@@ -36,6 +36,7 @@ void Window::showIndexStatus() {
     layout->addWidget(summary);
     indexStatus = new QPlainTextEdit(container);
     indexStatus->setReadOnly(true);
+    indexStatus->setPlainText(indexEvents.join("\n"));
     indexStatus->document()->setMaximumBlockCount(1000);
     layout->addWidget(indexStatus);
     auto *panel = dock(tr("Indexing Progress and Errors"), container, Qt::BottomDockWidgetArea);
