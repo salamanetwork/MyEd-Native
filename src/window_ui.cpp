@@ -241,8 +241,9 @@ Window::Window() : outline(this) {
             completionEditor->completionItems.clear();
             static const QRegularExpression identifier(R"(^[\p{L}_][\p{L}\p{N}_]*$)");
             const auto prefix = completionEditor->completionPrefix();
+            const int resultLimit = completionLimit(current()->language);
             for (const auto &candidate : items) {
-                if (values.size() >= completionLimit(current()->language)) break;
+                if (values.size() >= resultLimit) break;
                 const auto item = candidate.toObject();
                 if (item.value("insertTextFormat").toInt() == 2) continue;
                 auto insertion = item.value("textEdit").toObject().value("newText").toString();
