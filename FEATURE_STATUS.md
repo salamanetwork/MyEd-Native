@@ -109,4 +109,13 @@ See docs/BATCH_151_250_AR.md for numbered scope, configurations, quotas and manu
 
 ## Development 0.6.1 — batch 251–275
 
-Implementation in progress on feature/batch-251-275. Windows build and native_smoke pending. No completed installer is claimed yet. See docs/BATCH_251_275_AR.md for scope and limits. 276–300 are not implemented by this batch.
+Windows x64 compilation, native_smoke, deployment and installer packaging passed on 2026-12-13 in run 49095941363 for source commit 6250a39dc29e3a4766a5c7bdfc2f77f079cf3cd6 on feature/batch-251-275. native_smoke completed in 6.37 seconds (one CTest executable containing the regression suite). The uploaded source tree was checked against the local tree with no mismatches. main is unchanged.
+
+Installer: MyEd-Native-0.6.1-Windows-x64-Setup.exe in artifact 16668931352 (17,658,041-byte ZIP).
+ZIP SHA-256: 538fcd75e62e9e3fbf38b2818716827ad02ca450747989f0b72a4324e51cd806.
+Build: https://github.com/salamanetwork/MyEd-Native/actions/runs/49095941363
+Download: https://github.com/salamanetwork/MyEd-Native/actions/runs/49095941363/artifacts/16668931352
+
+Automated cases cover a real separate index process, pause/resume/cancel, cache reuse, shared multi-root budget, invalid settings rejection and shortcut-prefix conflicts. Graphical interactions, OS trash, fonts and multi-monitor use still require interactive acceptance. Index memory budgets estimate payload; they are not hard process RSS limits. The symlink cycle case in the automated suite is POSIX-only; Windows junction behavior needs manual acceptance.
+
+Qt deployment emitted the same nonfatal dxcompiler/dxil and VCINSTALLDIR discovery warnings recorded for 0.6.0. Deployment and packaging succeeded. See docs/BATCH_251_275_AR.md for scope and limits. 276–300 remain planned and are not implemented by this batch.

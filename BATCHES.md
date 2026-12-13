@@ -268,7 +268,7 @@ See docs/BATCH_151_250_AR.md for limits and manual acceptance checks.
 249. Reparse changed files only
 250. Persistent per-root indexes
 
-## 251–275: development 0.6.1
+## 251–275: 0.6.1 Windows build, native_smoke and installer passed; interactive acceptance pending
 
 Implementation and automated validation tracked in FEATURE_STATUS.md.
 
