@@ -146,4 +146,15 @@ Symbols archive SHA-256: 072ab5c60f56e3e054b74e05d4b5dd3bb1a8d1dd78645015ecdb621
 The regression exercises modeless command-category switching, popup dismissal and a panel checkbox toggle in addition to catalog/menu invariants. The native Windows panel test continues to open combo popups and cycle float/hide/reopen behavior. Real GitHub authorization was not performed during CI.
 
 ## Current work: 0.8.0 stability and performance
-Windows validation pending. Scope: docs/STABILITY_0_8_0_AR.md. New proposal IDs 281–300 have explicit limits, including partial accessibility audit and host-protocol permissions rather than an OS sandbox. Performance proposals 121–140 are selectively improved; not all are claimed complete. Older BATCHES.md numbering remains separate. No automatic release publication or main merge.
+Windows x64 Release compilation, native_smoke (5.60s), panel_popup_smoke (0.62s), stability_smoke (1.55s), performance_smoke (1.11s), deployment, staged integrity verification and installer packaging passed on 2026-12-13 in run 49126562496 for source 8aefa5d9834e6a3b3149525c2ec1a36592ab2b59 on feature/stability-performance-0.8.0. CTest passed 4/4, total 8.93s. The source tree matches the local tree. Scope: docs/STABILITY_0_8_0_AR.md. New proposal IDs 281–300 have explicit limits, including partial accessibility audit and host-protocol permissions rather than an OS sandbox. Performance proposals 121–140 are selectively improved; not all are claimed complete. Older BATCHES.md numbering remains separate. No automatic release publication or main merge.
+
+
+0.8.0 artifacts (same source/build):
+- Setup: https://github.com/salamanetwork/MyEd-Native/actions/runs/49126562496/artifacts/16682190197
+  ZIP SHA-256: 198cf2537980796f62f8fb15757563fa40541e1697d53d845b315aaa7cb4343f
+- Matching executable / PDB: https://github.com/salamanetwork/MyEd-Native/actions/runs/49126562496/artifacts/16682005666
+  ZIP SHA-256: 8d1a382ddeef3a61e3aa1f42976646be0553266d3468384273075c39b7c29fd9
+- Performance and staged integrity reports: https://github.com/salamanetwork/MyEd-Native/actions/runs/49126562496/artifacts/16681756795
+  ZIP SHA-256: f1715d1970ddd8196356ea14d1b1d148bac8da73e9af7260253f1f51a90d2c37
+
+The Windows crash fixture validates a separate helper writing a minidump for a deliberately raised exception in an isolated child, not reproduction of the user's earlier Qt exception. Performance gates use three generated 2500-function files and repeated cached switches, with external LSP/index auto-start disabled for repeatability; this is not a real-server benchmark or a universal latency promise. Native panel popup regression continues to run with the Windows QPA plugin. Diagnostic mode keyboard focus traversal/Esc dismissal is exercised. Actual GitHub release checks and assistive-technology acceptance remain manual. Initial compilation exposed Windows header ordering and a constructor-shadowed lambda capture; both were fixed before this successful run. Main remains unchanged.

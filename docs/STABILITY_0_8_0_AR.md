@@ -59,4 +59,7 @@ diagnostics/crashDumps مغلق افتراضيًا ويحتاج إعادة تش�
 
 performance_smoke يفتح 2500 دالة لكل ملف Python وRust وJavaScript، ثم يعيد التنقل بينها أربع مرات. حد فشل الفتح 15 ثانية، والتنقل إلى الملف المخزن 1500ms، وهي حدود منع تراجع واسعة وليست وعود أداء على كل جهاز. يحتفظ CI بتقرير القياسات. يشغّل CI أيضًا فحص ملفات stage بعد النشر وقبل إنشاء المثبّت.
 
-التحقق النهائي وروابط الحزمة تضاف في FEATURE_STATUS.md بعد نجاح البناء. تسجيل الدخول والتحديث عبر إنترنت المستخدم، الأجهزة المختلفة، وقارئات الشاشة تحتاج قبولًا يدويًا إضافيًا.
+نجح [بناء ويندوز](https://github.com/salamanetwork/MyEd-Native/actions/runs/49126562496) واختباراته الأربعة (4/4، إجمالي 8.93 ثانية)، وفحص سلامة stage وإنشاء المثبّت. [تحميل 0.8.0](https://github.com/salamanetwork/MyEd-Native/actions/runs/49126562496/artifacts/16682190197). القياس هنا يستخدم ملفات اختبار مولدة وخوادم LSP التلقائية معطلة لتكرار القياس؛ ليس اختبارًا لكل مشروع أو كل خادم فعلي. المصدر والبصمات وتقرير القياسات في FEATURE_STATUS.md. تسجيل الدخول والتحديث عبر إنترنت المستخدم، الأجهزة المختلفة، وقارئات الشاشة تحتاج قبولًا يدويًا إضافيًا.
+
+
+مراجع تنفيذ مساعد الأعطال: [MiniDumpWriteDump](https://learn.microsoft.com/en-us/windows/win32/api/minidumpapiset/nf-minidumpapiset-minidumpwritedump) و[MINIDUMP_EXCEPTION_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/minidumpapiset/ns-minidumpapiset-minidump_exception_information).
