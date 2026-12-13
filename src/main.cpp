@@ -27,9 +27,10 @@ int main(int argc, char **argv) {
     if (app.arguments().contains("--mock-task")) return runMockTask();
     if (app.arguments().contains("--mock-dap")) return runMockDebugAdapter();
     std::unique_ptr<QTemporaryDir> smokeSettings;
-    if(app.arguments().contains("--smoke")){smokeSettings=std::make_unique<QTemporaryDir>();if(!smokeSettings->isValid())return 254;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,smokeSettings->path());QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,smokeSettings->path());app.setOrganizationName("MyEdTests");app.setApplicationName("NativeSmoke");QStandardPaths::setTestModeEnabled(true);}
+    if(app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke")){smokeSettings=std::make_unique<QTemporaryDir>();if(!smokeSettings->isValid())return 254;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,smokeSettings->path());QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,smokeSettings->path());app.setOrganizationName("MyEdTests");app.setApplicationName("NativeSmoke");QStandardPaths::setTestModeEnabled(true);}
     loadSyntaxDefinitions();
     Window window;
+    if(app.arguments().contains("--panel-smoke"))return window.verifyPanelPopups(app)?0:196;
     if (app.arguments().contains(QStringLiteral("--smoke"))) return runSmokeTests(app, window);
     const bool earlyLayout = QSettings().value("startup/layoutBeforeShow", true).toBool();
     if (earlyLayout) window.restoreLayout();

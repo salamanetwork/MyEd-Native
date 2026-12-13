@@ -7,9 +7,17 @@
 #include <QXmlStreamReader>
 void Window::addTestTools(QMenu *tools) {
     auto *menu = tools->addMenu(tr("Tests and Coverage"));
-    menu->addAction(tr("Open Test Explorer"), this, [this] {
+    auto *openTests = menu->addAction(tr("Open Test Explorer"), this, [this] {
         if (activeRoot.isEmpty()) {
             problem(tr("Open a project root first."));
+            return;
+        }
+        for (auto *existing : findChildren<QDockWidget *>()) {
+            if (existing->property("myedTestRoot").toString() != activeRoot)
+                continue;
+            existing->setVisible(!existing->isVisible());
+            if (existing->isVisible())
+                existing->raise();
             return;
         }
         auto *explorer = new TestExplorer(activeRoot, ProjectPreferences::environment(activeRoot));
@@ -20,10 +28,15 @@ void Window::addTestTools(QMenu *tools) {
         };
         auto *panel =
             dock(tr("Tests — %1").arg(QFileInfo(activeRoot).fileName()), explorer, Qt::BottomDockWidgetArea);
-        panel->setAttribute(Qt::WA_DeleteOnClose);
+        panel->setObjectName(
+            "Tests:" +
+            QString::fromLatin1(
+                QCryptographicHash::hash(activeRoot.toUtf8(), QCryptographicHash::Sha256).toHex()));
+        panel->setProperty("myedTestRoot", activeRoot);
         panel->show();
         panel->raise();
     });
+    openTests->setObjectName("OpenTestExplorer");
     menu->addAction(tr("Import LCOV / Cobertura Coverage…"), this, [this] {
         importCoverage();
     });

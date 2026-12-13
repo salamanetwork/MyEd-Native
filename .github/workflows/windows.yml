@@ -34,3 +34,11 @@ jobs:
           name: MyEd-Native-Windows-x64-Setup
           path: dist/MyEd-Native-*-Windows-x64-Setup.exe
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyEd-Native-Windows-x64-Debug-Symbols
+          path: |
+            build/Release/MyEd.pdb
+            build/Release/MyEd.exe
+          if-no-files-found: error

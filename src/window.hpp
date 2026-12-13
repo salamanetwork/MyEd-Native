@@ -53,6 +53,7 @@ public:
 
     bool verifyContexts();
     bool verifyWindowTools();
+    bool verifyPanelPopups(QApplication &app);
 
     Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
     bool loadWorkspace(const QString &path, bool report = true);

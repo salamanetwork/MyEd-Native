@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.6.1 LANGUAGES C CXX)
+project(MyEdNative VERSION 0.6.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -16,6 +16,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/panel_popup_tests.cpp
   src/window_next_batch.cpp
   src/window_settings_center.cpp
   src/next_batch_tests.cpp
@@ -55,7 +56,8 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
 target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(MyEd PRIVATE Qt6::Widgets Qt6::PrintSupport myed_vterm)
 if(MSVC)
-  target_compile_options(MyEd PRIVATE /utf-8)
+  target_compile_options(MyEd PRIVATE /utf-8 $<$<CONFIG:Release>:/Zi>)
+  target_link_options(MyEd PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 qt_add_resources(MyEd branding PREFIX "/" FILES packaging/myed.ico)
 if(WIN32)
@@ -70,10 +72,17 @@ foreach(font_file FiraCode-Medium.ttf FiraCode-LICENSE.txt)
   endif()
 endforeach()
 install(FILES third_party/libvterm/LICENSE DESTINATION share/MyEd/licenses/libvterm)
-install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md DESTINATION share/MyEd/docs)
+install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md docs/FIX_0_6_2_AR.md DESTINATION share/MyEd/docs)
 install(TARGETS MyEd RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${deployment})
 enable_testing()
 add_test(NAME native_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
 set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+add_test(NAME panel_popup_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--panel-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
+if(WIN32)
+  set_tests_properties(panel_popup_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows" TIMEOUT 45)
+else()
+  set_tests_properties(panel_popup_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 45)
+endif()

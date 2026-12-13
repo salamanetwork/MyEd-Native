@@ -1,4 +1,7 @@
-execute_process(COMMAND "${PROGRAM}" --smoke RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT DEFINED MODE)
+  set(MODE --smoke)
+endif()
+execute_process(COMMAND "${PROGRAM}" "${MODE}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT "${output}${error}" STREQUAL "")
   message("${output}${error}")
 endif()

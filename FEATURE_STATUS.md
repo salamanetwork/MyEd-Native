@@ -119,3 +119,9 @@ Download: https://github.com/salamanetwork/MyEd-Native/actions/runs/49095941363/
 Automated cases cover a real separate index process, pause/resume/cancel, cache reuse, shared multi-root budget, invalid settings rejection and shortcut-prefix conflicts. Graphical interactions, OS trash, fonts and multi-monitor use still require interactive acceptance. Index memory budgets estimate payload; they are not hard process RSS limits. The symlink cycle case in the automated suite is POSIX-only; Windows junction behavior needs manual acceptance.
 
 Qt deployment emitted the same nonfatal dxcompiler/dxil and VCINSTALLDIR discovery warnings recorded for 0.6.0. Deployment and packaging succeeded. See docs/BATCH_251_275_AR.md for scope and limits. 276–300 remain planned and are not implemented by this batch.
+
+## Development 0.6.2 — panel popup crash investigation
+
+User reported 0xC0000005 reading 0xFFFFFFFFFFFFFFFF in Qt6Widgets.dll in 0.6.1 when opening the Test Explorer backend combo (before Discover). The address-only stack has no matching symbols and does not establish an exact source frame.
+
+Removed synchronous dock stylesheet changes from QApplication::focusChanged; focus indication is painted by the title bar with queued repaint notifications. Added cleanup of toolbar-owned rail callbacks on dock destruction and reused/toggled one Test Explorer per project root. Windows compilation and the new native-Windows panel_popup_smoke are pending. Matching MyEd.pdb/executable artifacts are now generated for subsequent crash diagnosis. No claim of reproducing the user's exact exception has been made.

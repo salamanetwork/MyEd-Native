@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "panel_title_bar.hpp"
 #include "toolbar_icons.hpp"
 #include <QActionGroup>
 #include <QKeySequenceEdit>
@@ -1164,7 +1165,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         tool->setAutoRaise(true);
         return tool;
     };
-    auto *bar = new QWidget(panel);
+    auto *bar = new PanelTitleBar(panel);
     auto *row = new QHBoxLayout(bar);
     row->setContentsMargins(6, 0, 2, 0);
     row->addWidget(new QLabel(title, bar), 1);
@@ -1225,6 +1226,15 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         tab->update();
     };
     moveTab(area);
+    connect(panel, &QObject::destroyed, tab, [tab] {
+        // The rail is owned by the toolbar, not by this dock. Clear its
+        // callbacks before deferring deletion so hover cannot use a dead dock.
+        tab->entered = {};
+        tab->tearOff = {};
+        tab->receive = {};
+        tab->hide();
+        tab->deleteLater();
+    });
 
     const auto peers = [this, panel, state] {
         QList<QDockWidget *> visible;

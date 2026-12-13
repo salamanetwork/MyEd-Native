@@ -250,12 +250,5 @@ void Window::addNextBatchTools(QMenu *settings, QMenu *tools) {
     tree.sortByColumn(qBound(0, QSettings().value("explorer/sortColumn", 0).toInt(), 3),
                       QSettings().value("explorer/sortDescending", false).toBool() ? Qt::DescendingOrder
                                                                                    : Qt::AscendingOrder);
-    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
-        for (auto *panel : findChildren<QDockWidget *>()) {
-            const bool active = QSettings().value("editor/focusIndicator", true).toBool() && now &&
-                                (panel == now || panel->isAncestorOf(now));
-            panel->setStyleSheet(
-                active ? "QDockWidget::title { border-bottom: 2px solid palette(highlight); }" : QString());
-        }
-    });
+
 }
