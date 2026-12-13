@@ -16,7 +16,8 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
       - run: cmake -S . -B build -A x64
-      - run: cmake --build build --config Release --parallel
+      - id: compile
+        run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
       - name: Build setup executable
@@ -36,6 +37,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.compile.outcome == 'success' }}
         with:
           name: MyEd-Native-Windows-x64-Debug-Symbols
           path: |

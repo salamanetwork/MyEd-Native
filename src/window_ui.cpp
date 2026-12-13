@@ -1165,7 +1165,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
         tool->setAutoRaise(true);
         return tool;
     };
-    auto *bar = new PanelTitleBar(panel);
+    QWidget *bar = new PanelTitleBar(panel);
     auto *row = new QHBoxLayout(bar);
     row->setContentsMargins(6, 0, 2, 0);
     row->addWidget(new QLabel(title, bar), 1);
