@@ -68,6 +68,7 @@ public:
         QObject::disconnect(qApp, nullptr, this, nullptr);
     }
     static QString detect(const QString &path) {
+        if(QFileInfo(path).fileName()==".gitignore" || QDir::fromNativeSeparators(path).endsWith("/.git/info/exclude"))return "Git Ignore";
         if (QFileInfo(path).fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0) return "CMake";
         const auto ext = QFileInfo(path).suffix().toLower();
         if (!ext.isEmpty()) {

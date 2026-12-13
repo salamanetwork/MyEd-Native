@@ -1,6 +1,7 @@
 #pragma once
 
 #include "document.hpp"
+#include "command_catalog.hpp"
 #include "project_index.hpp"
 #include "command_console.hpp"
 #include "language_servers.hpp"
@@ -54,6 +55,7 @@ public:
     bool verifyContexts();
     bool verifyWindowTools();
     bool verifyPanelPopups(QApplication &app);
+    bool verifyRefinedUx(QApplication &app);
 
     Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
     bool loadWorkspace(const QString &path, bool report = true);
@@ -128,7 +130,7 @@ private:
     void selectSyntax(const QString &language);
     void importSyntax();
     void transformSelection(const std::function<QString(QString)> &transform);
-    void showGit();
+    void showGit(const QString &initialOperation = {});
     void showGitConflict(const QString &root, const QString &relative);
     void refreshGitMarkers();
     QString gitMarkerStamp;
@@ -272,6 +274,21 @@ private:
     void applyAppearance();
     QFont codeFont() const;
     void zoomUi(int step);
+    QList<EditorCommand> commandCatalog;
+    QList<QPointer<QMenu>> commandStateMenus;
+    bool catalogReady=false;
+    QTimer commandStateTimer;
+    void refineUserExperience();
+    void rebuildCommandMenus();
+    void refreshCommandStates();
+    void registerCommand(QAction *action,const QString &key,const QString &category={},const QString &title={});
+    void commandCenter(const QString &category={});
+    void menuEditor();
+    void languagePicker();
+    void panelSwitcher();
+    void githubConnection();
+    void editGitIgnore();
+    void repositoryConnection();
     void preferences();
     void addNextBatchTools(QMenu *settings,QMenu *tools);
     void settingsCenter();

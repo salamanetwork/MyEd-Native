@@ -16,7 +16,7 @@
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 
-void Window::showGit() {
+void Window::showGit(const QString &initialOperation) {
     auto *dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(tr("Git Review and Repository Tools"));
@@ -50,7 +50,8 @@ void Window::showGit() {
     notes->setPlaceholderText(tr("Local review notes / commit message"));
     notes->setMaximumHeight(100);
     layout->addWidget(notes);
-    auto *operations = new QComboBox(dialog);
+    auto *operationFilter=new QLineEdit(dialog);operationFilter->setPlaceholderText(tr("Find a Git action: commit, branch, stash, worktree…"));layout->addWidget(operationFilter);
+    auto *operations = new QListWidget(dialog);operations->setMaximumHeight(150);
     operations->addItems({"Refresh",
                           "Diff Working File",
                           "Diff Staged File",
@@ -82,8 +83,13 @@ void Window::showGit() {
                           "Remove Worktree",
                           "Save Review Notes"});
     layout->addWidget(operations);
+    operations->setCurrentRow(0);
+    if(!initialOperation.isEmpty()){const auto matches=operations->findItems(initialOperation,Qt::MatchExactly);if(!matches.isEmpty())operations->setCurrentItem(matches.first());}
+    connect(operationFilter,&QLineEdit::textChanged,dialog,[operations](const QString &text){for(int i=0;i<operations->count();++i)operations->item(i)->setHidden(!operations->item(i)->text().contains(text,Qt::CaseInsensitive));});
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
-    auto *run = buttons->addButton(tr("Execute Selected Operation"), QDialogButtonBox::ActionRole);
+    auto *run = buttons->addButton(operations->currentItem()->text(), QDialogButtonBox::ActionRole);
+    connect(operations,&QListWidget::currentTextChanged,run,&QPushButton::setText);
     auto *cancel = buttons->addButton(tr("Stop Git Command"), QDialogButtonBox::ActionRole);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
@@ -186,7 +192,7 @@ void Window::showGit() {
         [this, dialog, operations, repository, status, files, diff, hunks, notes, state, execute, refresh,
          showPatch, selectedPath] {
             state->root = repository->currentText();
-            const auto op = operations->currentText(), path = selectedPath();
+            const auto op = operations->currentItem()?operations->currentItem()->text():QString(), path = selectedPath();
             const auto prompt = [dialog](const QString &title, const QString &label,
                                          const QString &initial = QString()) {
                 bool ok;

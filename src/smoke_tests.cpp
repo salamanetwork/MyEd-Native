@@ -74,6 +74,7 @@ int runSmokeTests(QApplication &app, Window &window) {
     if (!window.verifyWindowTools()) return 94;
     window.show();
     app.processEvents();
+    if(!window.verifyRefinedUx(app))return 197;
     for (auto *panel : window.findChildren<QDockWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
         auto *content = panel->widget();
         auto *header = panel->titleBarWidget();

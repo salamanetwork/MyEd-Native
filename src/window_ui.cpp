@@ -58,7 +58,7 @@
 #include <QVBoxLayout>
 
 QIcon myEdFileIcon(const QString &path) {
-    const auto ext = QFileInfo(path).suffix().toLower();
+    const auto ext = QFileInfo(path).fileName()==".gitignore"?QString("git"):QFileInfo(path).suffix().toLower();
     if (ext.isEmpty()) return {};
     const auto language = Document::detect(path);
     if (language == "Text" && ext != "txt") return {};
@@ -66,7 +66,7 @@ QIcon myEdFileIcon(const QString &path) {
     if (const auto found = icons.constFind(ext); found != icons.cend()) return found.value();
 
     const auto label = ext == "edw" ? QStringLiteral("WS") : ext == "edx" ? QStringLiteral("PR") : ext.toUpper().left(4);
-    const auto color = language == "C/C++" ? QColor("#355b9b")
+    const auto color = language=="Git Ignore"?QColor("#c34f35"):language == "C/C++" ? QColor("#355b9b")
         : language == "PHP" || language == "Perl" ? QColor("#69479b")
         : language == "Python" ? QColor("#9d6023")
         : ext == "edw" || ext == "edx" ? QColor("#21746a") : QColor("#54627a");
@@ -706,6 +706,7 @@ Window::Window() : outline(this) {
         connect(whitespace, &QAction::toggled, this, refreshWhitespace);
         connect(&tabs, &QTabWidget::currentChanged, this, refreshWhitespace);
         view->addAction(tr("Show development panels"), this, resetPanels);
+        refineUserExperience();
         configureShortcuts(false);
         for (auto *panel : dockPanels) panel->hide();
         folders->show();
@@ -1448,6 +1449,7 @@ QDockWidget *Window::dock(const QString &title, QWidget *content, Qt::DockWidget
     connect(qApp, &QGuiApplication::screenRemoved, panel, [panel, keepOnScreen] {
         QTimer::singleShot(0, panel, keepOnScreen);
     });
+    if(catalogReady){registerCommand(panel->toggleViewAction(),"View / Panels / "+title,"View");configureShortcuts(false);}
     return panel;
 }
 
@@ -1465,7 +1467,8 @@ void Window::configureShortcuts(bool interactive) {
                 else commands.append(Command{key, action});
             }
         };
-    collect(menuBar()->actions(), {});
+    if(catalogReady){for(const auto &entry:commandCatalog)if(entry.action)commands.append({entry.legacyKey,entry.action});}
+    else collect(menuBar()->actions(), {});
     QSettings settings;
     auto overrides = settings.value("keyboard/shortcuts").toMap();
     const auto sequence = [](const QVariant &value) {
@@ -1473,7 +1476,7 @@ void Window::configureShortcuts(bool interactive) {
     };
     for (const auto &command : commands) {
         auto *action = command.action;
-        if(!action->property("myedRecentTracked").toBool()){action->setProperty("myedRecentTracked",true);connect(action,&QAction::triggered,this,[key=command.key]{auto list=QSettings().value("commands/recent").toStringList();list.removeAll(key);list.prepend(key);QSettings().setValue("commands/recent",list.mid(0,30));});}
+        if(!action->property("myedRecentTracked").toBool()){action->setProperty("myedRecentTracked",true);connect(action,&QAction::triggered,this,[this,key=command.key]{QString label=key;for(const auto &entry:commandCatalog)if(entry.legacyKey==key){label=entry.category+" / "+entry.title;break;}auto list=QSettings().value("commands/recent").toStringList();list.removeAll(key);list.removeAll(label);list.prepend(label);QSettings().setValue("commands/recent",list.mid(0,30));});}
         if (!action->property("myedDefaultShortcuts").isValid()) {
             QStringList defaults;
             for (const auto &key : action->shortcuts()) defaults.append(key.toString(QKeySequence::PortableText));

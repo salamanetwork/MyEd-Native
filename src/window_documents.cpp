@@ -275,6 +275,7 @@ void Window::label(Document *doc) {
 void Window::updateTitle() {
         const auto name = QStringLiteral("MyEd Native %1").arg(QCoreApplication::applicationVersion());
         setWindowTitle(current() ? tabs.tabText(tabs.currentIndex()) + QStringLiteral(" — ") + name : name);
+        if(catalogReady)commandStateTimer.start();
     }
 
 void Window::openFile(const QString &path, bool report) {

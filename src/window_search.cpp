@@ -97,28 +97,10 @@ void Window::quickOpen(bool palette, const QString &initial, bool searchContents
     footer->addWidget(feedback, 1);
     footer->addWidget(cancelScan);
     layout->addLayout(footer);
-        QList<QPair<QString, std::function<void()>>> commands{
-            {tr("Split Editor Side by Side"), [this] { if (current()) current()->splitCode(Qt::Horizontal); }},
-            {tr("Split Editor Above and Below"), [this] { if (current()) current()->splitCode(Qt::Vertical); }},
-            {tr("Open Another File in Split"), [this] { splitWithFile(); }},
-            {tr("Close Editor Split"), [this] { if (current()) current()->closeCodeSplit(); }},
-            {tr("Compare with Last Saved"), [this] { compareDocument("saved"); }},
-            {tr("Compare with Git HEAD"), [this] { compareDocument("head"); }},
-            {tr("Compare with Git Commit"), [this] { compareDocument("commit"); }},
-            {tr("Compare with Another File"), [this] { compareDocument("file"); }},
-            {tr("Find and Replace in Workspace"), [this] { showProjectSearch(); }},
-            {tr("Rename Symbol"), [this] { requestRename(); }},
-            {tr("Find in Document"), [this] { showFind(); }},
-            {tr("New File"), [this] { newWorkspaceFile(); }},
-            {tr("Web Search"), [this] { webSearch(); }},
-            {tr("Git Project Status"), [this] { showGit(); }},
-            {tr("Run Project"), [this] { runProjectTask(false); }},
-            {tr("Build Project"), [this] { runProjectTask(true); }},
-            {tr("Preferences"), [this] { preferences(); }},
-        };
+    refreshCommandStates();
+    QList<QPair<QString,std::function<void()>>> commands;
     QMap<int,QPointer<QAction>> commandActions;
-    const auto gather=[&](auto &&self,const QList<QAction *> &actions,const QString &prefix)->void{for(auto *action:actions){if(action->isSeparator()||action->text().isEmpty())continue;auto name=action->text();name.remove('&');const auto label=prefix.isEmpty()?name:prefix+" / "+name;if(action->menu()){self(self,action->menu()->actions(),label);continue;}const int id=commands.size();commandActions.insert(id,action);commands.append({label,[target=QPointer<QAction>(action)]{if(target&&target->isEnabled())target->trigger();}});}};
-    gather(gather,menuBar()->actions(),{});
+    for(const auto &entry:commandCatalog){if(!entry.action)continue;const int id=commands.size();commandActions.insert(id,entry.action);commands.append({entry.category+" / "+entry.title,[target=entry.action]{if(target&&target->isEnabled())target->trigger();}});}
     auto *pinCommand=new QPushButton(tr("Pin / Unpin Command"),&dialog);header->addWidget(pinCommand);
     connect(pinCommand,&QPushButton::clicked,&dialog,[&]{if(!results->currentItem())return;const auto value=results->currentItem()->data(Qt::UserRole+1);if(!value.isValid())return;const auto name=commands.at(value.toInt()).first;auto list=QSettings().value("commands/pinned").toStringList();if(!list.removeOne(name))list.append(name);QSettings().setValue("commands/pinned",list.mid(0,100));results->currentItem()->setText((list.contains(name)?QStringLiteral("★ "):QString())+name);});
     QTimer scan;

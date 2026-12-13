@@ -66,6 +66,7 @@ void Window::loadExtension() {
     auto panels = std::make_shared<QMap<QString, QPointer<QDockWidget>>>();
     for (auto i = manifest.commands.cbegin(); i != manifest.commands.cend(); ++i) {
         const auto command = i.key(); auto *action = menu->addAction(i.value()); action->setEnabled(false); actions.append(action);
+        if(catalogReady)registerCommand(action,"Tools / Extensions / "+manifest.id+" / "+i.value(),"Tools");
         connect(action, &QAction::triggered, this, [this, host, command, contexts] {
             auto *doc = current(); if (!doc) return;
             auto *editor = doc->focusedEditor(); auto cursor = editor->textCursor(); auto selected = cursor.selectedText(); selected.replace(QChar::ParagraphSeparator, '\n');
@@ -118,6 +119,9 @@ void Window::loadExtension() {
         for (auto panel : *panels) if (panel) panel->hide();
         extensions.remove(manifest.id); menu->deleteLater(); host->deleteLater();
     });
+    if (catalogReady) for (auto *action : menu->actions())
+        registerCommand(action, "Tools / Extensions / " + manifest.id + " / " + action->text(), "Tools",
+                        manifest.name + " — " + action->text());
     host->start();
     configureShortcuts(false);
 }

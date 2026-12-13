@@ -48,9 +48,10 @@ void Window::addDebugTools(QMenu *tools) {
         startDebug(true);
     });
     menu->addAction(tr("Debug Panel"), this, [this] {
+        const bool wasVisible=debugDock&&debugDock->isVisible();
         showDebugPanel();
-        debugDock->show();
-        debugDock->raise();
+        debugDock->setVisible(!wasVisible);
+        if(!wasVisible)debugDock->raise();
     });
     for (const auto &item : QList<QPair<QString, QString>>{{"Continue", "continue"},
                                                            {"Step Over", "next"},

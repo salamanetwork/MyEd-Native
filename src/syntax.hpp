@@ -135,6 +135,12 @@ protected:
                 setFormat(m.capturedStart(), m.capturedLength(), color);
             }
         };
+        if(kind=="Git Ignore"){
+            if(line.startsWith('#')){setFormat(0,line.size(),comment);return;}
+            if(line.startsWith('!'))setFormat(0,1,key);
+            for(int i=0;i<line.size();++i){if(line[i]=='\\'&&i+1<line.size()){setFormat(i,2,value);++i;continue;}if(line[i]=='*'||line[i]=='?'||line[i]=='/'||line[i]=='['||line[i]==']')setFormat(i,1,key);}
+            return;
+        }
         if (kind == "Markdown") {
             apply(QRegularExpression(R"(^\s{0,3}#{1,6}\s.*$)"), key);
             apply(QRegularExpression(R"(`[^`]+`|\[[^\]]+\]\([^)]+\))"), value);

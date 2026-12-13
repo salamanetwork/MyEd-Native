@@ -135,3 +135,6 @@ Removed synchronous dock stylesheet changes from QApplication::focusChanged; foc
 - Symbols ZIP 9,904,792 bytes; SHA256 d350224375d2f79082007e9f2b2a5a417c42152381f9c8bc03cf068fe43e021e
 
 The native panel regression exercises 24 backend-combo cycles with focus indication on/off, floating/redocking, close/reopen, single-instance toggling and rail deletion. These tests do not run Python discovery or project tests. Confirmation of the user's original unsymbolized exception on their own Windows installation remains pending. Nonfatal Qt deployment dxcompiler/dxil and VCINSTALLDIR discovery warnings are unchanged from earlier builds. main remains unchanged.
+
+## Current work: 0.7.0 UI/UX refinement
+Flat curated menus, shared searchable command catalog, menu/toolbar customization, panel picker, Git operation search, optional installed GitHub CLI authorization UI, and Git Ignore detection/highlighting. Windows build and regression validation pending. See docs/UX_0_7_0_AR.md. Main remains unchanged. Real account authorization and user acceptance are manual checks. No Rust rewrite. Batch 276–300 is not claimed complete by this refinement.
