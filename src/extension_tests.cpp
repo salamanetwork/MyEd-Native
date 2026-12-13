@@ -23,6 +23,7 @@ int runMockExtension(bool malformed) {
             if (malformed) { std::cout << "{malformed}\n" << std::flush; continue; }
             send({{"type", "ready"}, {"apiVersion", 1}});
         } else if (message.value("type").toString() == "command") {
+            if(qApp->arguments().contains("--ignore-commands"))continue;
             send({{"type", "panel"}, {"id", "info"}, {"text", "hello"}});
             send({{"type", "edit"}, {"requestId", message.value("requestId")}, {"text", message.value("context").toObject().value("selection").toString() + "!"}});
         }

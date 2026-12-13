@@ -123,6 +123,8 @@ public:
             if (hasFocus() && !textCursor().hasSelection() && semanticCompletion) semanticCompletion(this);
         });
         highlighter = new Syntax(document());
+        const bool large=QSettings().value("files/largeFileMode",true).toBool()&&text.size()*qint64(2)>=qBound(128,QSettings().value("files/largeFileThresholdKiB",1024).toInt(),8192)*qint64(1024);
+        setProperty("largeFileMode",large);if(large)highlighter->setDocument(nullptr);
         initialized = true;
         setReadingMode(QSettings().value("editor/readingMode", false).toBool());
         updateGutter();
@@ -434,7 +436,7 @@ public:
         updateGutter();
     }
     void refreshSyntax() {
-        const bool contrast = QSettings().value("preferences/highContrast", false).toBool();
+        const bool contrast = QSettings().value("preferences/highContrast", false).toBool()||property("largeFileMode").toBool();
         highlighter->setDocument(contrast ? nullptr : document());
         if (!contrast) {highlighter->refreshColors();highlighter->rehighlight();}
         markLine();

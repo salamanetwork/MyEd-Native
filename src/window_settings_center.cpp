@@ -1,5 +1,6 @@
 #include "settings_registry.hpp"
 #include "window.hpp"
+#include "stability.hpp"
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QDialogButtonBox>
@@ -196,6 +197,7 @@ void Window::settingsCenter() {
         problem(validation);
         return;
     }
+    QString backupError;if(Stability::backupSettings(&backupError).isEmpty()){problem(backupError);return;}
     for (const auto &s : specs) {
         if (draft.value(s.key) == s.fallback)
             settings.remove(s.key);
@@ -203,6 +205,7 @@ void Window::settingsCenter() {
             settings.setValue(s.key, draft.value(s.key));
     }
     settings.sync();
+    indexRoot.clear();indexWorkspace();
     applyAppearance();
     tree.setColumnHidden(1, !settings.value("explorer/showSize", true).toBool());
     tree.sortByColumn(qBound(0, settings.value("explorer/sortColumn", 0).toInt(), 3),

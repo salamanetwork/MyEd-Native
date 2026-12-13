@@ -97,3 +97,6 @@ previous log files are each bounded to approximately 2 MiB. The extension menu o
 current log. Exiting MyEd stops loaded extensions. Extensions are not automatically restored
 in the next session. This API does not yet include filesystem transactions, language-service
 registration, native widget injection, debugger APIs or an extension marketplace.
+
+## MyEd 0.8 compatibility and resilience
+Optional manifest fields: minimumMyEdVersion / maximumMyEdVersion (X.Y.Z), startupTimeoutMs / commandTimeoutMs (100–120000). Defaults: 5000 / 10000 ms. User grants govern context messages, selection-edit responses and panels; they are not an OS sandbox. A command timeout stops only that host by default (extensions/stopOnTimeout). Readiness, cumulative CPU/RSS, pending/timeouts and protocol byte totals are visible in Help → Stability and Performance. Diagnostic mode disables loading extensions.

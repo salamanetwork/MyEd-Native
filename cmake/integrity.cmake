@@ -1,0 +1,12 @@
+# Installed hashes detect missing/changed files; this is not a digital signature.
+file(GLOB_RECURSE integrity_files LIST_DIRECTORIES false RELATIVE "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_PREFIX}/bin/*" "${CMAKE_INSTALL_PREFIX}/share/*")
+set(entries "")
+foreach(relative IN LISTS integrity_files)
+  if(NOT IS_SYMLINK "${CMAKE_INSTALL_PREFIX}/${relative}")
+    file(SHA256 "${CMAKE_INSTALL_PREFIX}/${relative}" digest)
+    string(REPLACE "\\" "/" relative "${relative}")
+    string(APPEND entries "{\"path\":\"${relative}\",\"sha256\":\"${digest}\"},")
+  endif()
+endforeach()
+string(REGEX REPLACE ",$" "" entries "${entries}")
+file(WRITE "${CMAKE_INSTALL_PREFIX}/integrity.json" "{\"schemaVersion\":1,\"version\":\"@PROJECT_VERSION@\",\"files\":[${entries}]}")

@@ -56,6 +56,8 @@ public:
     bool verifyWindowTools();
     bool verifyPanelPopups(QApplication &app);
     bool verifyRefinedUx(QApplication &app);
+    bool verifyPerformance(QApplication &app);
+    bool verifyStabilityUi(QApplication &app);
 
     Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
     bool loadWorkspace(const QString &path, bool report = true);
@@ -289,6 +291,10 @@ private:
     void githubConnection();
     void editGitIgnore();
     void repositoryConnection();
+    void addStabilityCommands();
+    void stabilityCenter();
+    void updatesCenter();
+    QJsonObject lastIndexReport;
     void preferences();
     void addNextBatchTools(QMenu *settings,QMenu *tools);
     void settingsCenter();

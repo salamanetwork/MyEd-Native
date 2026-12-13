@@ -1,2 +1,4 @@
 #pragma once
 #define MYED_VERSION "@PROJECT_VERSION@"
+
+#define MYED_BUILD_ID "@MYED_BUILD_ID@"

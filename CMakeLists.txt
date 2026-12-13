@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.7.0 LANGUAGES C CXX)
+project(MyEdNative VERSION 0.8.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -9,13 +9,21 @@ target_include_directories(myed_vterm PUBLIC third_party/libvterm/include PRIVAT
 if(MSVC)
   target_compile_definitions(myed_vterm PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets PrintSupport)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets PrintSupport Network)
 qt_standard_project_setup()
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE MYED_BUILD_ID OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT MYED_BUILD_ID)
+  set(MYED_BUILD_ID "unknown")
+endif()
 configure_file(src/version.hpp.in generated/version.hpp @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"${PROJECT_VERSION}\"\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/stability.cpp
+  src/crash_monitor.cpp
+  src/window_stability.cpp
+  src/stability_tests.cpp
   src/window_command_center.cpp
   src/window_connections.cpp
   src/ux_tests.cpp
@@ -57,13 +65,14 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/window_workspace.cpp
 )
 target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(MyEd PRIVATE Qt6::Widgets Qt6::PrintSupport myed_vterm)
+target_link_libraries(MyEd PRIVATE Qt6::Widgets Qt6::PrintSupport Qt6::Network myed_vterm)
 if(MSVC)
   target_compile_options(MyEd PRIVATE /utf-8 $<$<CONFIG:Release>:/Zi>)
   target_link_options(MyEd PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 qt_add_resources(MyEd branding PREFIX "/" FILES packaging/myed.ico)
 if(WIN32)
+  target_link_libraries(MyEd PRIVATE dbghelp psapi)
   enable_language(RC)
   target_sources(MyEd PRIVATE packaging/myed.rc)
   target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/packaging")
@@ -75,10 +84,12 @@ foreach(font_file FiraCode-Medium.ttf FiraCode-LICENSE.txt)
   endif()
 endforeach()
 install(FILES third_party/libvterm/LICENSE DESTINATION share/MyEd/licenses/libvterm)
-install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md docs/FIX_0_6_2_AR.md docs/UX_0_7_0_AR.md DESTINATION share/MyEd/docs)
+install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md docs/FIX_0_6_2_AR.md docs/UX_0_7_0_AR.md docs/STABILITY_0_8_0_AR.md DESTINATION share/MyEd/docs)
 install(TARGETS MyEd RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${deployment})
+configure_file(cmake/integrity.cmake generated/integrity.cmake @ONLY)
+install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/generated/integrity.cmake")
 enable_testing()
 add_test(NAME native_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
 set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
@@ -89,3 +100,9 @@ if(WIN32)
 else()
   set_tests_properties(panel_popup_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 45)
 endif()
+
+add_test(NAME stability_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--stability-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
+set_tests_properties(stability_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+add_test(NAME performance_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--performance-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
+set_tests_properties(performance_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)

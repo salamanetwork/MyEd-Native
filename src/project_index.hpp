@@ -17,7 +17,9 @@
 #include <future>
 #include <memory>
 #include <QThread>
-struct IndexPolicy { qint64 memoryBytes=128LL*1024*1024;QString pausePath;bool followSymlinks=false;int progressOffset=0; };
+#include <QElapsedTimer>
+#include <algorithm>
+struct IndexPolicy { qint64 memoryBytes=128LL*1024*1024;QString pausePath;bool followSymlinks=false;int progressOffset=0;QVariantList priority;int throttleMs=0; };
 inline IndexPolicy &indexPolicy(){static thread_local IndexPolicy p;return p;}
 inline void indexPausePoint(){while(!indexPolicy().pausePath.isEmpty()&&QFileInfo::exists(indexPolicy().pausePath))QThread::msleep(30);}
 
@@ -25,6 +27,8 @@ struct ProjectIndexResult {
     QHash<QString, QSet<QString>> words;
     int files = 0, skipped = 0, reused = 0;
     qint64 estimatedBytes=0;
+    QJsonArray roots;
+    QStringList reasons;
     QSet<QString> directories;
     QStringList watchedFiles;
     bool canceled = false;
@@ -44,11 +48,14 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
     QJsonObject next;
     QStringList pending{root};
     const QRegularExpression identifier(QStringLiteral("[\\p{L}_][\\p{L}\\p{N}_]{1,127}"));
-    const auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel,indexPolicy().followSymlinks);
+    auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel,indexPolicy().followSymlinks);
+    QSet<QString> priority;for(const auto &v:indexPolicy().priority)priority.insert(QFileInfo(v.toString()).canonicalFilePath());
+    std::stable_sort(paths.begin(),paths.end(),[&](const QString&a,const QString&b){return priority.contains(a)>priority.contains(b);});
     qint64 budgetUsed=0;bool budgetReached=false;
     result.directories.insert(root);
     for (const auto &filename : paths) {
             indexPausePoint();
+            if(indexPolicy().throttleMs)QThread::msleep(indexPolicy().throttleMs);
             if (cancel->load()) break;
             const QFileInfo info(filename);
             const auto path = info.absoluteFilePath();
@@ -65,6 +72,7 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
                 entry.value("language").toString() == language) {
                 words = entry.value("words").toArray(); ++result.reused;
             } else {
+                if(result.reasons.size()<100)result.reasons.append(key+": "+(entry.isEmpty()?QString("new, missing or invalid cache entry"):QString("mtime, size or language changed")));
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { ++result.skipped; continue; }
                 const auto bytes = file.readAll();
@@ -111,7 +119,10 @@ inline ProjectIndexResult buildWorkspaceIndex(const QString &joinedRoots,const Q
         const auto digest=QCryptographicHash::hash(root.toUtf8(),QCryptographicHash::Sha256).toHex();
         indexPolicy().memoryBytes=qMax<qint64>(0,totalBudget-combined.estimatedBytes);indexPolicy().progressOffset=combined.files;
         if(indexPolicy().memoryBytes<=0){combined.error+="Workspace index memory budget reached";break;}
+        QElapsedTimer timing;timing.start();
         auto result=buildProjectIndex(root,QDir(cacheFolder).filePath(QString::fromLatin1(digest)+".json"),languages,excluded,honorGit,reveal,cancel,progress);
+        combined.roots.append(QJsonObject{{"root",root},{"files",result.files},{"reused",result.reused},{"estimatedBytes",double(result.estimatedBytes)},{"ms",double(timing.elapsed())},{"error",result.error}});
+        combined.reasons+=result.reasons;combined.reasons=combined.reasons.mid(0,100);
         combined.estimatedBytes+=result.estimatedBytes;
         combined.files+=result.files;combined.skipped+=result.skipped;combined.directories.unite(result.directories);combined.watchedFiles+=result.watchedFiles;combined.reused+=result.reused;
         for(auto i=result.words.cbegin();i!=result.words.cend();++i){auto &words=combined.words[i.key()];for(const auto &word:i.value()){if(words.size()>=100000)break;words.insert(word);}}

@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "stability.hpp"
 #include "index_process.hpp"
 #include "dap_client.hpp"
 #include "task_graph.hpp"
@@ -31,12 +32,14 @@
 #include <QStandardPaths>
 
 void Window::restoreLayout() {
+        if(Stability::safeMode())return;
         QSettings settings;
         restoreGeometry(settings.value(displayProfileKey(), settings.value("geometry")).toByteArray());
         if (!restoreState(settings.value("dockStateFlexibleRails").toByteArray(), 1)) restoreState(defaultLayout, 1);
     }
 
 void Window::restoreSession(bool manual) {
+        if(Stability::safeMode()&&!manual)return;
         QSettings settings;
         if (!manual && !settings.value("startup/restoreEditors", true).toBool()) {
             recoverDocuments();
@@ -249,6 +252,7 @@ void Window::closeEvent(QCloseEvent *event) {
         QList<Document *> documents;
         for (int i = 0; i < tabs.count(); ++i) documents.append(static_cast<Document *>(tabs.widget(i)));
         if (!confirmDocuments(documents)) { event->ignore(); return; }
+        if(!Stability::safeMode()){
         QSettings settings;
         settings.setValue("geometry", saveGeometry());
         settings.setValue(displayProfileKey(), saveGeometry());
@@ -272,6 +276,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("activeProjectRow", projectsView.currentRow());
             settings.setValue("workspace/roots",workspaceRoots);
         }
+        }
         if(taskGraph)taskGraph->stop();
         if (debugger) debugger->disconnectSession(!debugAttached);
         console.stop();
@@ -282,6 +287,7 @@ void Window::closeEvent(QCloseEvent *event) {
     }
 
 void Window::indexWorkspace() {
+    if(Stability::safeMode()||!QSettings().value("index/enabled",true).toBool()){cancelProjectIndex();return;}
     const auto *doc = current();
     QStringList roots=workspaceRoots;for(const auto &project:projects)if(!roots.contains(project.root))roots.append(project.root);if(!activeRoot.isEmpty()&&!roots.contains(activeRoot))roots.prepend(activeRoot);if(roots.isEmpty()&&doc&&!doc->path.isEmpty())roots.append(QFileInfo(doc->path).absolutePath());
     if(!QSettings().value("index/allWorkspaceRoots",true).toBool()&&!roots.isEmpty())roots={activeRoot.isEmpty()?roots.first():activeRoot};roots.removeDuplicates();roots.removeAll(QString());
@@ -301,6 +307,7 @@ void Window::cancelProjectIndex() {
 }
 
 void Window::scanWorkspace() {
+    if(Stability::safeMode()||!QSettings().value("index/enabled",true).toBool()){if(indexService&&!indexService->finished)indexService->cancel();indexTimer.stop();return;}
     if (indexService) {
         if (!indexService->finished) {
             statusBar()->showMessage(tr("Indexing project in background · %1 files").arg(indexService->progress));
@@ -309,6 +316,8 @@ void Window::scanWorkspace() {
         bool retryCanceled=false;
         try {
             auto result = indexService->result;retryCanceled=result.canceled;
+            Stability::metric("index",indexService->elapsedMs(),QString("files=%1 reused=%2 skipped=%3").arg(result.files).arg(result.reused).arg(result.skipped));
+            lastIndexReport=indexService->summary();
             delete indexService;indexService=nullptr;
             if (!result.canceled && runningIndexRoot == indexRoot) {
                 const auto event=tr("Indexed %1 files, reused %2, skipped %3. %4").arg(result.files).arg(result.reused).arg(result.skipped).arg(result.error);indexEvents.append(event);indexEvents=indexEvents.mid(qMax(0,int(indexEvents.size())-100));if(indexStatus)indexStatus->appendPlainText(event);
@@ -342,6 +351,8 @@ void Window::scanWorkspace() {
     QJsonObject languageMap;for(auto i=languages.cbegin();i!=languages.cend();++i)languageMap.insert(i.key(),i.value());
     indexService=new IndexProcess(this);
     QJsonObject request{{"roots",indexRoot},{"cache",cache},{"languages",languageMap},{"excluded",QJsonArray::fromStringList(excluded)},{"honorGit",QSettings().value("project/respectGitignore",true).toBool()},{"reveal",QSettings().value("project/revealExcluded",false).toBool()},{"followSymlinks",QSettings().value("index/followSymlinks",false).toBool()},{"memoryMiB",QSettings().value("index/memoryMiB",128).toInt()}};
+    QStringList priority;for(int i=0;i<tabs.count();++i)priority.append(static_cast<Document*>(tabs.widget(i))->path);
+    request.insert("priority",QJsonArray::fromStringList(priority));request.insert("throttleMs",QSettings().value("index/throttleMs",0).toInt());
     if(!indexService->start(request)){delete indexService;indexService=nullptr;indexTimer.stop();statusBar()->showMessage(tr("Could not start index worker"));}
 
 }

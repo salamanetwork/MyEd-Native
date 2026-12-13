@@ -8,6 +8,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
@@ -20,6 +21,11 @@ jobs:
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
       - run: cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
+      - name: Verify staged installation hashes
+        shell: pwsh
+        run: |
+          $verify = Start-Process -FilePath "${{ github.workspace }}/stage/bin/MyEd.exe" -ArgumentList @("--integrity-worker", "${{ github.workspace }}/stage", "${{ github.workspace }}/build/installation-integrity.json") -Wait -PassThru
+          if ($verify.ExitCode -ne 0) { Get-Content "${{ github.workspace }}/build/installation-integrity.json"; exit 1 }
       - name: Build setup executable
         shell: pwsh
         run: |
@@ -44,3 +50,12 @@ jobs:
             build/Release/MyEd.pdb
             build/Release/MyEd.exe
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.compile.outcome == 'success' }}
+        with:
+          name: MyEd-Native-Performance-Baseline
+          path: |
+            build/performance-baseline.json
+            build/installation-integrity.json
+          if-no-files-found: warn

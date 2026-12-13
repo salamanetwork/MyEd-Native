@@ -19,6 +19,7 @@ UninstallDisplayIcon={app}\bin\MyEd.exe
 Source: "..\stage\*"; DestDir: "{app}"; Excludes: "MyEdVersion.iss"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
+Name: "{autoprograms}\MyEd Native (Diagnostic Mode)"; Filename: "{app}\bin\MyEd.exe"; Parameters: "--safe-mode"; IconFilename: "{app}\bin\MyEd.exe"; IconIndex: 0
 Name: "{autoprograms}\MyEd Native"; Filename: "{app}\bin\MyEd.exe"; IconFilename: "{app}\bin\MyEd.exe"; IconIndex: 0
 
 [Run]

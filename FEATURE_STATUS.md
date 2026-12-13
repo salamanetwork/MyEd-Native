@@ -144,3 +144,6 @@ Installer archive SHA-256: 30108c66717fc257322377b5794176c0b500209df9d5460cb5449
 Matching MyEd.exe / MyEd.pdb: https://github.com/salamanetwork/MyEd-Native/actions/runs/49105747690/artifacts/16673175569
 Symbols archive SHA-256: 072ab5c60f56e3e054b74e05d4b5dd3bb1a8d1dd78645015ecdb6215d5b6dfdf
 The regression exercises modeless command-category switching, popup dismissal and a panel checkbox toggle in addition to catalog/menu invariants. The native Windows panel test continues to open combo popups and cycle float/hide/reopen behavior. Real GitHub authorization was not performed during CI.
+
+## Current work: 0.8.0 stability and performance
+Windows validation pending. Scope: docs/STABILITY_0_8_0_AR.md. New proposal IDs 281–300 have explicit limits, including partial accessibility audit and host-protocol permissions rather than an OS sandbox. Performance proposals 121–140 are selectively improved; not all are claimed complete. Older BATCHES.md numbering remains separate. No automatic release publication or main merge.

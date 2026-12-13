@@ -18,6 +18,9 @@ inline QJsonObject indexResultJson(const ProjectIndexResult &r) {
     }
     return {{"words", words},
             {"files", r.files},
+            {"estimatedBytes", double(r.estimatedBytes)},
+            {"roots", r.roots},
+            {"reasons", QJsonArray::fromStringList(r.reasons)},
             {"reused", r.reused},
             {"skipped", r.skipped},
             {"canceled", r.canceled},
@@ -28,6 +31,10 @@ inline QJsonObject indexResultJson(const ProjectIndexResult &r) {
 inline ProjectIndexResult indexResultFromJson(const QJsonObject &o) {
     ProjectIndexResult r;
     r.files = o.value("files").toInt();
+    r.estimatedBytes = qint64(o.value("estimatedBytes").toDouble());
+    r.roots = o.value("roots").toArray();
+    for (const auto &v : o.value("reasons").toArray())
+        r.reasons.append(v.toString());
     r.reused = o.value("reused").toInt();
     r.skipped = o.value("skipped").toInt();
     r.canceled = o.value("canceled").toBool();
@@ -51,6 +58,8 @@ inline int runIndexWorker(const QString &requestPath) {
         return 3;
     indexPolicy().memoryBytes = qBound<qint64>(
         16 * 1024 * 1024, o.value("memoryMiB").toInt(128) * qint64(1024 * 1024), 1024LL * 1024 * 1024);
+    indexPolicy().priority = o.value("priority").toArray().toVariantList();
+    indexPolicy().throttleMs = qBound(0, o.value("throttleMs").toInt(), 20);
     indexPolicy().pausePath = o.value("pausePath").toString();
     indexPolicy().followSymlinks = o.value("followSymlinks").toBool();
     QHash<QString, QString> languages;
@@ -133,7 +142,22 @@ class IndexProcess : public QObject {
         killProcessTree(&process);
         process.waitForFinished(500);
     }
+    qint64 elapsedMs() const {
+        return elapsed.isValid() ? elapsed.elapsed() : 0;
+    }
+    qint64 pid() const {
+        return process.processId();
+    }
+    QJsonObject summary() const {
+        return {{"files", result.files},      {"reused", result.reused},
+                {"skipped", result.skipped},  {"estimatedBytes", double(result.estimatedBytes)},
+                {"roots", result.roots},      {"reasons", QJsonArray::fromStringList(result.reasons)},
+                {"error", result.error},      {"elapsedMs", double(elapsedMs())},
+                {"progress", progress},       {"paused", paused},
+                {"canceled", result.canceled}};
+    }
     bool start(QJsonObject o) {
+        elapsed.start();
         if (!temp.isValid())
             return false;
         o.insert("output", temp.filePath("result.json"));
@@ -163,6 +187,7 @@ class IndexProcess : public QObject {
     ProjectIndexResult result;
 
   private:
+    QElapsedTimer elapsed;
     QProcess process;
     QTemporaryDir temp;
     QByteArray buffer;

@@ -11,7 +11,22 @@ struct SettingSpec {
     QString note;
 };
 inline QList<SettingSpec> settingSpecs() {
-    return {{"startup/restoreEditors", true, "Restore previous session"},
+    return {{"diagnostics/trackUncleanExit",true,"Track unclean shutdowns without storing source text"},
+            {"diagnostics/localReports",true,"Keep local unclean-exit metadata; never upload automatically"},
+            {"diagnostics/suggestSafeMode",true,"Offer diagnostic mode after an unclean exit"},
+            {"diagnostics/crashDumps",false,"Windows: opt in to local minidumps; may contain sensitive memory; restart required"},
+            {"diagnostics/performanceEnabled",true,"Keep up to 500 local timing samples"},
+            {"diagnostics/lagThresholdMs",200,"UI delay threshold in milliseconds"},
+            {"startup/safeModeNext",false,"Open next launch in diagnostic mode"},
+            {"files/largeFileMode",true,"Automatically reduce syntax work for large files"},
+            {"files/largeFileThresholdKiB",1024,"Large-file threshold 128–8192 KiB of decoded text"},
+            {"files/largeFileSkipServices",true,"Skip automatic language-service startup in large-file mode"},
+            {"index/enabled",true,"Enable background project indexing"},
+            {"index/throttleMs",0,"Delay 0–20 ms per indexed file to reduce background load"},
+            {"extensions/stopOnTimeout",true,"Stop only an unresponsive extension after its command timeout"},
+            {"extensions/logLimitMiB",2,"Per-extension log rotation limit 1–16 MiB"},
+            {"updates/channel","stable","stable or preview; checks run only when requested"},
+            {"startup/restoreEditors", true, "Restore previous session"},
             {"startup/layoutBeforeShow", true, "Restore layout before showing"},
             {"preferences/theme", "System", "System, Light or Dark"},
             {"preferences/rtl", false, "Mirror UI direction"},
@@ -135,7 +150,7 @@ inline bool parseSettings(const QJsonObject &document, QVariantMap &result, QStr
                 {"editor/caretWidth", {1, 8}},        {"editor/caretBlink", {0, 3000}},
                 {"editor/readingColumns", {40, 160}}, {"preferences/uiZoom", {-5, 12}},
                 {"index/memoryMiB", {16, 1024}},      {"files/openBudgetMiB", {32, 4096}},
-                {"explorer/sortColumn", {0, 3}}};
+                {"explorer/sortColumn", {0, 3}}, {"diagnostics/lagThresholdMs",{50,10000}}, {"index/throttleMs",{0,20}}, {"files/largeFileThresholdKiB",{128,8192}}, {"extensions/logLimitMiB",{1,16}}};
             if (ranges.contains(i.key()) && (value.toInt() < ranges.value(i.key()).first ||
                                              value.toInt() > ranges.value(i.key()).second)) {
                 error = "Out of range: " + i.key();
@@ -151,6 +166,7 @@ inline bool parseSettings(const QJsonObject &document, QVariantMap &result, QStr
             error = "Unknown brace style";
             return false;
         }
+        if(i.key()=="updates/channel"&&!QStringList{"stable","preview"}.contains(value.toString())){error="Unknown update channel";return false;}
         result.insert(i.key(), value);
     }
     return true;

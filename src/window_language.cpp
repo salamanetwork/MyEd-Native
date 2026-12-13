@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "stability.hpp"
 
 #include <algorithm>
 #include <QDialog>
@@ -66,6 +67,7 @@ QString Window::serverKey(const Document *doc) {
     }
 
 void Window::scheduleLanguageServer() {
+    if(Stability::safeMode())return;
     const QPointer<Document> doc = current();
     if (!doc || doc->path.isEmpty() || serverKey(doc.data()).isEmpty() ||
         !QSettings().value("lsp/autoStart", true).toBool()) return;
@@ -76,6 +78,7 @@ void Window::scheduleLanguageServer() {
 }
 
 void Window::startLanguageServer(bool interactive) {
+        if(!interactive&&(Stability::safeMode()||(current()&&current()->source->property("largeFileMode").toBool()&&QSettings().value("files/largeFileSkipServices",true).toBool())))return;
         const auto *doc = current();
         if (!interactive && !QSettings().value("lsp/autoStart", true).toBool()) return;
         if (!doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) {

@@ -1,6 +1,9 @@
 #include "window.hpp"
+#include "stability.hpp"
 #include "extension_host.hpp"
 #include <QMenu>
+#include <QCheckBox>
+#include <QLabel>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QDialogButtonBox>
@@ -51,15 +54,20 @@ for line in sys.stdin:
     });
 }
 void Window::loadExtension() {
+    if(Stability::safeMode()){problem(tr("Extensions are disabled in diagnostic mode. Restart normally to load one."));return;}
     const auto path = QFileDialog::getOpenFileName(this, tr("Load Extension Manifest"), {}, tr("JSON (*.json)")); if (path.isEmpty()) return;
     QFile file(path); if (!file.open(QIODevice::ReadOnly) || file.size() > 262144) { problem(tr("Manifest is unreadable or exceeds 256 KiB.")); return; }
     QJsonParseError parse; const auto object = QJsonDocument::fromJson(file.readAll(), &parse);
     ExtensionManifest manifest; QString error;
     if (parse.error != QJsonParseError::NoError || !object.isObject() || !parseExtensionManifest(object.object(), QFileInfo(path).absolutePath(), manifest, error)) { problem(error.isEmpty() ? parse.errorString() : error); return; }
     if (extensions.contains(manifest.id) && extensions.value(manifest.id)) { problem(tr("This extension is already loaded.")); return; }
-    if (QMessageBox::question(this, tr("Run Local Extension"), tr("Run %1?\nProgram: %2\nArguments: %3\nThis is a separate process, not an operating-system sandbox. It runs with your account's file and network access. Context includes the active filename and selected text when you invoke a command.")
-        .arg(manifest.name, manifest.program, manifest.arguments.join(' ')), QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
-    auto *host = new ExtensionHost(manifest, this); extensions.insert(manifest.id, host);
+    QDialog consent(this);consent.setWindowTitle(tr("Run Local Extension"));QVBoxLayout consentLayout(&consent);
+    QLabel description(tr("Run %1?\nProgram: %2\nArguments: %3\nThe extension runs as your OS account, without an operating-system sandbox. The controls below restrict only the MyEd protocol.").arg(manifest.name,manifest.program,manifest.arguments.join(' ')));description.setWordWrap(true);consentLayout.addWidget(&description);
+    const auto saved=QSettings().value("extensions/permissions/"+manifest.id,QStringList{"context","selection-edit","panels"}).toStringList();
+    QCheckBox context(tr("Send filename and selection context")),editPermission(tr("Accept selection edits")),panelPermission(tr("Accept panel updates"));context.setChecked(saved.contains("context"));editPermission.setChecked(saved.contains("selection-edit"));panelPermission.setChecked(saved.contains("panels"));consentLayout.addWidget(&context);consentLayout.addWidget(&editPermission);consentLayout.addWidget(&panelPermission);
+    QDialogButtonBox consentButtons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);consentLayout.addWidget(&consentButtons);connect(&consentButtons,&QDialogButtonBox::accepted,&consent,&QDialog::accept);connect(&consentButtons,&QDialogButtonBox::rejected,&consent,&QDialog::reject);if(consent.exec()!=QDialog::Accepted)return;
+    QSet<QString> allowed;if(context.isChecked())allowed.insert("context");if(editPermission.isChecked())allowed.insert("selection-edit");if(panelPermission.isChecked())allowed.insert("panels");QSettings().setValue("extensions/permissions/"+manifest.id,QStringList(allowed.values()));
+    auto *host = new ExtensionHost(manifest, this); extensions.insert(manifest.id, host);host->setAllowed(allowed);
     auto *menu = extensionsMenu->addMenu(manifest.name); QList<QAction *> actions;
     struct Context { QPointer<Document> doc; int revision, anchor, position; };
     auto contexts = std::make_shared<QHash<qint64, Context>>();

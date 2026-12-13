@@ -1,5 +1,6 @@
 #include "toolbar_icons.hpp"
 #include "window.hpp"
+#include "stability.hpp"
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -82,6 +83,7 @@ void Window::refreshCommandStates() {
         if (!e.action)
             continue;
         QSignalBlocker block(e.action);
+        if(e.title=="Large File Mode"){e.action->setEnabled(current());e.action->setChecked(current()&&current()->source->property("largeFileMode").toBool());}
         if (e.title == "Undo")
             e.action->setEnabled(current() && current()->source->hasUndo());
         if (e.title == "Redo")
@@ -203,6 +205,7 @@ void Window::refineUserExperience() {
             QSettings().setValue("explorer/favorites", list);
         }
     });
+    addStabilityCommands();
     // Preserve older customized shortcut keys even when the command has moved.
     QSettings settings;
     auto overrides = settings.value("keyboard/shortcuts").toMap();
@@ -239,7 +242,7 @@ void Window::rebuildCommandMenus() {
     menuBar()->clear();
     for (auto *old : findChildren<QMenu *>("RefinedMenu", Qt::FindDirectChildrenOnly))
         old->deleteLater();
-    const auto custom = QSettings().value("ui/commandLayout").toMap();
+    const auto custom = Stability::safeMode()?QVariantMap():QSettings().value("ui/commandLayout").toMap();
     const QMap<QString, QStringList> defaults{
         {"File",
          {"New", "New Window", "Open File…", "Save", "Save As…", "Save All", "Close Tab", "Close All Tabs",
@@ -277,7 +280,7 @@ void Window::rebuildCommandMenus() {
         {"Settings",
          {"Settings Center — Search / Profiles…", "Preferences…", "Keyboard Shortcuts…", "Menus and Toolbar…",
           "Live Theme and Syntax Colors…", "Current Language Appearance…"}},
-        {"Help", {"About MyEd…", "Diagnostics…"}}};
+        {"Help", {"About MyEd…", "Stability and Performance…", "Updates…", "Diagnostics…"}}};
     for (const auto &entry : commandCatalog)
         if (entry.action) {
             entry.action->setProperty("uxDefaultVisible",

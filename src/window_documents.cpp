@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "stability.hpp"
 #include "index_process.hpp"
 #include "project_preferences.hpp"
 #include "recovery_store.hpp"
@@ -273,17 +274,19 @@ void Window::label(Document *doc) {
     }
 
 void Window::updateTitle() {
-        const auto name = QStringLiteral("MyEd Native %1").arg(QCoreApplication::applicationVersion());
+        const auto name = QStringLiteral("MyEd Native %1").arg(QCoreApplication::applicationVersion())+(Stability::safeMode()?tr(" [Diagnostic Mode]"):QString());
         setWindowTitle(current() ? tabs.tabText(tabs.currentIndex()) + QStringLiteral(" — ") + name : name);
         if(catalogReady)commandStateTimer.start();
     }
 
 void Window::openFile(const QString &path, bool report) {
+        QElapsedTimer timing;timing.start();
         QFileInfo info(path);
         const auto canonical = info.canonicalFilePath();
         for (int i = 0; i < tabs.count(); ++i) {
             if (!canonical.isEmpty() && static_cast<Document *>(tabs.widget(i))->path == canonical) {
                 tabs.setCurrentIndex(i);
+                Stability::metric("open-cached",timing.elapsed(),QFileInfo(path).suffix());
                 return;
             }
         }
@@ -325,6 +328,7 @@ void Window::openFile(const QString &path, bool report) {
         current()->diskFingerprint = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
         restoreEditorState(current());
         applyLanguageAppearance(current());
+        Stability::metric("open",timing.elapsed(),QString("%1 bytes %2").arg(bytes.size()).arg(info.suffix()));
     }
 
 bool Window::save(Document *doc, bool as) {
