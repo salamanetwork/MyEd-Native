@@ -14,7 +14,7 @@ void Window::completionPreferences() {
     dialog.setWindowTitle(tr("Completion Settings by Language"));
     QFormLayout layout(&dialog);
     QComboBox language;
-    auto names = languageServerPresets().keys();
+    QStringList names = languageServerPresets().keys();
     for (const auto &syntax : additionalBuiltInSyntax())
         names.append(syntax.name);
     if (current())
