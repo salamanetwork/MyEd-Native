@@ -5,8 +5,10 @@
 #include <QFileInfo>
 #include <QUuid>
 #ifdef Q_OS_WIN
-#include <dbghelp.h>
+// clang-format off
 #include <windows.h>
+#include <dbghelp.h>
+// clang-format on
 namespace {
 struct CrashSignal {
     DWORD threadId;
@@ -32,12 +34,18 @@ int crashWatch(const QStringList &args) {
     // Arguments: parent PID, crash event, completion event, mapping name, dump path.
     if (args.size() != 5)
         return 2;
+    const auto report = [&](const QString &stage, DWORD code) {
+        QFile file(args[4] + ".error.txt");
+        if (file.open(QIODevice::WriteOnly))
+            file.write((stage + ": Windows error " + QString::number(code) + "\n").toUtf8());
+    };
     HANDLE parent =
         OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE, FALSE, args[0].toULong());
     HANDLE event = OpenEventW(SYNCHRONIZE, FALSE, reinterpret_cast<LPCWSTR>(args[1].utf16()));
     HANDLE done = OpenEventW(EVENT_MODIFY_STATE, FALSE, reinterpret_cast<LPCWSTR>(args[2].utf16()));
     HANDLE shared = OpenFileMappingW(FILE_MAP_READ, FALSE, reinterpret_cast<LPCWSTR>(args[3].utf16()));
     if (!parent || !event || !done || !shared) {
+        report("Opening crash helper handles", GetLastError());
         if (parent)
             CloseHandle(parent);
         if (event)
@@ -51,6 +59,14 @@ int crashWatch(const QStringList &args) {
     auto *data = static_cast<CrashSignal *>(MapViewOfFile(shared, FILE_MAP_READ, 0, 0, sizeof(CrashSignal)));
     HANDLE handles[]{event, parent};
     int result = 0;
+    if (!data) {
+        report("Mapping crash signal", GetLastError());
+        result = 3;
+    }
+    // The completion event is consumed once by the parent as a readiness handshake,
+    // and once by the exception filter after dump creation. No timing-based sleep.
+    if (data)
+        SetEvent(done);
     if (data && WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0) {
         HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(args[4].utf16()), GENERIC_WRITE, 0, nullptr,
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -59,9 +75,11 @@ int crashWatch(const QStringList &args) {
         const bool written =
             file != INVALID_HANDLE_VALUE &&
             MiniDumpWriteDump(parent, args[0].toULong(), file, MiniDumpNormal, &exception, nullptr, nullptr);
+        const auto failure = written ? ERROR_SUCCESS : GetLastError();
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
         if (!written) {
+            report("Writing minidump", failure);
             QFile::remove(args[4]);
             result = 4;
         }
@@ -83,6 +101,16 @@ bool startCrashMonitor(const QString &folder, QObject *owner) {
 #ifdef Q_OS_WIN
     if (mapping)
         return true;
+    const auto cleanup = [] {
+        if (signalData)
+            UnmapViewOfFile(signalData);
+        signalData = nullptr;
+        for (HANDLE *handle : {&crashEvent, &completedEvent, &mapping}) {
+            if (*handle)
+                CloseHandle(*handle);
+            *handle = nullptr;
+        }
+    };
     QDir().mkpath(folder);
     const auto previous = QDir(folder).entryInfoList({"*.dmp"}, QDir::Files, QDir::Time);
     for (int i = 9; i < previous.size(); ++i)
@@ -93,12 +121,16 @@ bool startCrashMonitor(const QString &folder, QObject *owner) {
     completedEvent = CreateEventW(nullptr, FALSE, FALSE, reinterpret_cast<LPCWSTR>(doneName.utf16()));
     mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(CrashSignal),
                                  reinterpret_cast<LPCWSTR>(mapName.utf16()));
-    if (!crashEvent || !completedEvent || !mapping)
+    if (!crashEvent || !completedEvent || !mapping) {
+        cleanup();
         return false;
+    }
     signalData =
         static_cast<CrashSignal *>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(CrashSignal)));
-    if (!signalData)
+    if (!signalData) {
+        cleanup();
         return false;
+    }
     auto *watch = new QProcess(owner);
     guardProcessTree(watch);
     const auto path =
@@ -107,8 +139,13 @@ bool startCrashMonitor(const QString &folder, QObject *owner) {
     watch->start(QCoreApplication::applicationFilePath(),
                  {"--crash-watch", QString::number(QCoreApplication::applicationPid()), name, doneName,
                   mapName, path});
-    if (!watch->waitForStarted(1500))
+    if (!watch->waitForStarted(1500) || WaitForSingleObject(completedEvent, 2000) != WAIT_OBJECT_0) {
+        killProcessTree(watch);
+        watch->waitForFinished(1000);
+        delete watch;
+        cleanup();
         return false;
+    }
     SetUnhandledExceptionFilter(captureUnhandled);
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, watch, [watch] {
         killProcessTree(watch);
@@ -125,8 +162,6 @@ int crashFixture(const QString &folder, QObject *owner) {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     if (!startCrashMonitor(folder, owner))
         return 10;
-    // Give the separate helper time to open the parent and IPC handles.
-    Sleep(400);
     RaiseException(0xE04D5945, EXCEPTION_NONCONTINUABLE, 0, nullptr);
     return 11;
 #else

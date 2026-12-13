@@ -190,8 +190,16 @@ int verifyStability(QApplication &app) {
             12000))
         return 221;
     const auto dumps = QDir(dumpFolder.path()).entryInfoList({"*.dmp"}, QDir::Files);
-    if (dumps.isEmpty() || dumps.first().size() < 100)
+    if (dumps.isEmpty() || dumps.first().size() < 100) {
+        std::fprintf(stderr, "Crash fixture exit=%d status=%d stderr=%s\n", child.exitCode(),
+                     int(child.exitStatus()), child.readAllStandardError().constData());
+        for (const auto &error : QDir(dumpFolder.path()).entryInfoList({"*.error.txt"}, QDir::Files)) {
+            QFile file(error.absoluteFilePath());
+            if (file.open(QIODevice::ReadOnly))
+                std::fprintf(stderr, "%s\n", file.readAll().constData());
+        }
         return 222;
+    }
 #endif
     std::fprintf(stderr, "Stability checks passed: backups/schema, live-session exclusion, bounded metrics, "
                          "update channels, integrity tamper/path checks, extension "
@@ -233,7 +241,7 @@ bool Window::verifyPerformance(QApplication &app) {
             t.start();
             openFile(path);
             app.processEvents();
-            Stability::metric("benchmark-cached-switch-ui",t.elapsed(),QFileInfo(path).suffix());
+            Stability::metric("benchmark-cached-switch-ui", t.elapsed(), QFileInfo(path).suffix());
             if (t.elapsed() > 1500 || !current() || current()->source->toPlainText() != contents.value(path))
                 return false;
         }
