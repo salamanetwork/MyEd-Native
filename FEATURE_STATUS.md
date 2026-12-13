@@ -163,4 +163,15 @@ The Windows crash fixture validates a separate helper writing a minidump for a d
 On 2026-12-13 the user reported successful testing and authorized continuing development. Preserve source 8aefa5d9834e6a3b3149525c2ec1a36592ab2b59 and its 0.8.0 artifacts as the tested rollback point.
 
 ## Current work: 0.8.1 stability follow-up
-Validation pending. Scope: docs/STABILITY_0_8_1_AR.md. Staged settings restore with preview/digest, per-root index cache inspection/repair, optional adaptive CPU pause with manual-pause preservation, stable-release lookup, extension log retention and restart. Main remains unchanged; remaining broader proposals stay explicitly open.
+Windows x64 Release compilation, native_smoke (5.14s), panel_popup_smoke (0.56s), stability_smoke (1.28s), performance_smoke (0.84s), stability_followup_smoke (0.25s), deployment, staged integrity verification and setup packaging passed on 2026-12-13 in run 49132815450, source 63d82bb424a907235ec6a46e5065d6227e382a3c on feature/stability-followup-0.8.1. CTest passed 5/5 in 8.11s. Scope: docs/STABILITY_0_8_1_AR.md. Staged settings restore with preview/digest, per-root index cache inspection/repair, optional adaptive CPU pause with manual-pause preservation, stable-release lookup, extension log retention and restart. Main remains unchanged; remaining broader proposals stay explicitly open.
+
+
+0.8.1 artifacts:
+- Setup: https://github.com/salamanetwork/MyEd-Native/actions/runs/49132815450/artifacts/16683929279
+  ZIP SHA-256: 2debbc79a213c7b5182bdf0f68fc2798cfd11bb5b565b820997fc3d2ff2dd4fc
+- Matching executable/PDB: https://github.com/salamanetwork/MyEd-Native/actions/runs/49132815450/artifacts/16684531031
+  ZIP SHA-256: 33d9e58467ccbcadf8268f94ff956e94c87362678b2438488f79f897802fc523
+- Performance/staged integrity reports: https://github.com/salamanetwork/MyEd-Native/actions/runs/49132815450/artifacts/16684625754
+  ZIP SHA-256: 82ccf8e6fadeb221bc3215d9a2b6bd1c0098ef26eb971e5e4cc2c0ff9867acdd
+
+The follow-up regression validates restore snapshots and preview/snapshot tamper rejection, CPU hysteresis policy, corrupt-entry rebuild followed by cache reuse, manual/load pause independence, and modeless maintenance dialog Esc dismissal. CPU policy is tested with deterministic samples, not by forcing host CPU saturation. Real release-API connectivity and multiple independently running desktop instances still need interactive acceptance. 0.8.0 remains the user-tested rollback point; main is unchanged.
