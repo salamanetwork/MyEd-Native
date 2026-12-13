@@ -155,7 +155,7 @@ class ExtensionHost : public QObject {
         connect(&watchdog, &QTimer::timeout, this, [this] {
             const auto now = QDateTime::currentMSecsSinceEpoch();
             for (auto id : pending.keys())
-                if (now - pending.value(id) >= manifest.commandMs) {
+                if (now - pending.value(id) >= this->manifest.commandMs) {
                     pending.remove(id);
                     write({{"type", "cancel"}, {"requestId", double(id)}});
                     if (finished)

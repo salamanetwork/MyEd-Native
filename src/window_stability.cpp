@@ -32,6 +32,7 @@ void Window::addStabilityCommands() {
         if (current()) {
             current()->source->setProperty("largeFileMode", on);
             current()->source->refreshSyntax();
+            updateEditorStatus();
         }
     });
     registerCommand(large, "Code / Large File Mode", "Code");

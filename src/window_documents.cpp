@@ -250,7 +250,7 @@ void Window::updateEditorStatus() {
         if (!doc) { editorStatus.clear(); return; }
         const auto cursor = doc->source->textCursor();
         editorStatus.setText(tr("%1   |   Ln %2, Col %3   |   %4 selected   |   %5   |   %6   |   %7 pt")
-            .arg(doc->language).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1)
+            .arg(doc->language+(doc->source->property("largeFileMode").toBool()?tr(" [Large File Mode]"):QString())).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1)
              .arg(qAbs(cursor.anchor() - cursor.position()))
             .arg(doc->encodingName + (doc->utf8Bom ? " BOM" : ""))
             .arg(doc->lineEnding == "\r\n" ? "CRLF" : doc->lineEnding == "\r" ? "CR" : "LF")
