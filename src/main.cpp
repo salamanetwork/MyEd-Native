@@ -1,6 +1,8 @@
 #include "window.hpp"
 #include "version.hpp"
 #include <QIcon>
+#include <QTemporaryDir>
+#include <QSettings>
 
 int runMockLanguageServer(const QString &name);
 int runMockExtension(bool malformed);
@@ -22,6 +24,8 @@ int main(int argc, char **argv) {
     if (extension >= 0) return runMockExtension(app.arguments().value(extension + 1) == "bad");
     if (app.arguments().contains("--mock-task")) return runMockTask();
     if (app.arguments().contains("--mock-dap")) return runMockDebugAdapter();
+    std::unique_ptr<QTemporaryDir> smokeSettings;
+    if(app.arguments().contains("--smoke")){smokeSettings=std::make_unique<QTemporaryDir>();if(!smokeSettings->isValid())return 254;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,smokeSettings->path());QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,smokeSettings->path());app.setOrganizationName("MyEdTests");app.setApplicationName("NativeSmoke");QStandardPaths::setTestModeEnabled(true);}
     loadSyntaxDefinitions();
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) return runSmokeTests(app, window);

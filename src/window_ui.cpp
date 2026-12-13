@@ -1073,7 +1073,8 @@ void Window::showAbout() {
             "<li>C++20 and Qt Widgets (Qt %1)</li>"
             "<li>Qt GUI PDF writer and Qt Print Support</li>"
             "<li>MyEd extension API v1 over JSON-lines and QProcess</li>"
-            "<li>Windows ConPTY for integrated shell sessions</li>"
+            "<li>Windows ConPTY and libvterm 0.3.3 (MIT) for integrated shell sessions</li>"
+            "<li>Debug Adapter Protocol; adapters installed separately</li>"
             "<li>Language Server Protocol for code navigation and completion</li>"
             "<li>CMake, GitHub Actions and Inno Setup</li>"
             "<li>Fira Code font, SIL Open Font License</li></ul>").arg(QString::fromLatin1(qVersion())));

@@ -93,3 +93,9 @@ Real language-server refactorings, hierarchy accuracy, folding/peek interaction 
 representative large-project performance require interactive acceptance. Lexical
 scope detection and end-of-line hint labels have the documented limitations.
 Main remains unchanged. No Linux/macOS build was run for this batch.
+
+## Development 0.6.0 — batch 151–250
+
+All six implementation modules are present on feature/batch-151-250. Windows validation is pending after checkpoint compile fixes. No successful 0.6.0 installer is claimed yet. main is unchanged.
+
+See docs/BATCH_151_250_AR.md for numbered scope, configurations, quotas and manual acceptance requirements. Local standalone libvterm C11 screen and bracketed-paste checks passed. DAP fixtures do not substitute for testing real adapters. Terminal rendering, WSL, external frameworks and OS process-tree restrictions need interactive acceptance.

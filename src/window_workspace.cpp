@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include "dap_client.hpp"
+#include "task_graph.hpp"
 #include <QCryptographicHash>
 #include <chrono>
 
@@ -270,6 +271,7 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("activeProjectRow", projectsView.currentRow());
             settings.setValue("workspace/roots",workspaceRoots);
         }
+        if(taskGraph)taskGraph->stop();
         if (debugger) debugger->disconnectSession(!debugAttached);
         console.stop();
         stopExtensions();
@@ -309,7 +311,7 @@ void Window::scanWorkspace() {
             if (!result.canceled && runningIndexRoot == indexRoot) {
                 projectSymbols = std::move(result.words);
                 if(!projectWatcher){projectWatcher=new QFileSystemWatcher(this);indexWatchDebounce.setSingleShot(true);indexWatchDebounce.setInterval(800);connect(projectWatcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});connect(projectWatcher,&QFileSystemWatcher::fileChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});indexSafetyPoll.setInterval(60000);connect(&indexSafetyPoll,&QTimer::timeout,this,[this]{if(!QSettings().value("index/watchEnabled",true).toBool()||(indexJob.valid()&&indexJob.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready))return;indexRoot.clear();indexWorkspace();});connect(&indexWatchDebounce,&QTimer::timeout,this,[this]{indexRoot.clear();indexWorkspace();});}
-                const auto watched=projectWatcher->directories()+projectWatcher->files();if(!watched.isEmpty())projectWatcher->removePaths(watched);QStringList directories=result.directories.values();directories=directories.mid(0,4096);if(!directories.isEmpty())projectWatcher->addPaths(directories);const auto files=result.watchedFiles.mid(0,4096);if(!files.isEmpty())projectWatcher->addPaths(files);if(result.watchedFiles.size()>4096||result.directories.size()>4096)indexSafetyPoll.start();else indexSafetyPoll.stop();
+                const auto watched=projectWatcher->directories()+projectWatcher->files();if(!watched.isEmpty())projectWatcher->removePaths(watched);QStringList directories=result.directories.values();directories=directories.mid(0,4096);bool watchFailed=false;if(!directories.isEmpty())watchFailed=!projectWatcher->addPaths(directories).isEmpty();const auto files=result.watchedFiles.mid(0,4096);if(!files.isEmpty())watchFailed=(!projectWatcher->addPaths(files).isEmpty())||watchFailed;if(watchFailed||result.watchedFiles.size()>4096||result.directories.size()>4096)indexSafetyPoll.start();else indexSafetyPoll.stop();
                 statusBar()->showMessage(result.error.isEmpty()
                     ? tr("Project indexed · %1 files · %2 unchanged files reused").arg(result.files).arg(result.reused)
                     : tr("Project indexed; cache could not be saved: %1").arg(result.error), 5000);
@@ -478,7 +480,7 @@ static QDir recoveryFolder() {
 }
 
 void Window::checkpoint(Document *doc) {
-    if (!doc->isDirty()) { if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath); doc->setProperty("checkpointHash", QVariant()); return; }
+    if (!doc->isDirty()) { if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath);doc->recoveryPath.clear(); doc->setProperty("checkpointHash", QVariant()); return; }
     if (!QSettings().value("recovery/enabled", true).toBool()) return;
     const auto text = doc->source->toPlainText();
     const auto hash = QCryptographicHash::hash(text.toUtf8()+doc->encodingName.toUtf8()+doc->lineEnding+(doc->utf8Bom?"bom":""), QCryptographicHash::Sha256);

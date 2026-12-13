@@ -162,3 +162,108 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 148. Current lexical block scope
 149. Optional lexical non-code exclusion
 150. Language/extension result filtering
+
+## 151–250: development 0.6.0
+
+See docs/BATCH_151_250_AR.md for limits and manual acceptance checks.
+
+151. Folder and size search filters
+152. Group search results by folder
+153. Per-file result counts
+154. Pin independent result sets
+155. Cancel search and retain partial results
+156. Filename glob and regex search
+157. Fuzzy ordering of workspace symbols
+158. Ignore Arabic diacritics
+159. Normalize Arabic Alef and Ya
+160. Export results as CSV or JSON
+161. Recovery center
+162. Periodic dirty snapshots
+163. Bounded local save history
+164. Compare saved versions
+165. Restore selected history text
+166. Review external changes
+167. Conservative three-way merge
+168. Atomic save
+169. Retry failed network save
+170. Recovery on save failure
+171. Detailed save errors
+172. Detect duplicate file identity
+173. Warn when open in another window
+174. Reopen closed files
+175. Restore cursor selection and scroll
+176. Named sessions
+177. Preview session files
+178. Select files to restore
+179. Open session in another window
+180. Clean recovery storage
+181. Git line markers
+182. Preview Git hunk
+183. Discard hunk
+184. Stage hunk
+185. Unstage hunk
+186. Review staged commit
+187. Commit templates
+188. File history
+189. Blame
+190. Compare branch or commit
+191. Branch comparison
+192. Three-way conflict editor
+193. Navigate and validate conflicts
+194. Create and switch branches
+195. Stash operations
+196. Ignored-file reasons
+197. Multiple repository chooser
+198. Worktree management
+199. Show hooks output
+200. Local review notes
+201. libvterm terminal engine
+202. Alternate screen and TUI protocol support
+203. Shell profiles
+204. Discover installed Windows shells
+205. Terminal at current file
+206. Terminal at Explorer folder
+207. Move live terminal session
+208. Rename terminal tabs
+209. Foreground process name
+210. File and line terminal links
+211. Web terminal links
+212. Bracketed paste
+213. Confirm multiline paste
+214. Bounded scrollback
+215. Clear screen with optional history
+216. Restore terminal metadata without executing
+217. Sequential task graph
+218. Task dependencies
+219. Bounded parallel tasks
+220. Compiler diagnostics in Problems
+221. DAP transport
+222. Project debug configuration
+223. Toggle breakpoints
+224. Conditional breakpoints
+225. Hit-count breakpoints
+226. Logpoints
+227. Persist breakpoints
+228. Thread and call stack view
+229. Scopes and lazy variables
+230. Watches
+231. Evaluate expressions
+232. Set variable when supported
+233. Step and pause controls
+234. Debug arguments environment and reverse stdin
+235. Attach to process
+236. Test discovery
+237. Run selected tests or groups
+238. Rerun failed tests
+239. Test duration failure and source
+240. LCOV and Cobertura coverage
+241. Multiple workspace roots
+242. Per-root settings
+243. EditorConfig core properties
+244. Setting provenance
+245. Suggest build commands
+246. Inspect tool versions
+247. WSL project and LSP URI mapping
+248. Background filesystem watching
+249. Reparse changed files only
+250. Persistent per-root indexes
