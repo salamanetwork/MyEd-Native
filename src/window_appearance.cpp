@@ -132,7 +132,6 @@ void Window::preferences() {
         dialog.setWindowTitle(tr("MyEd Preferences"));
         dialog.resize(650, 640);
         auto *layout = new QVBoxLayout(&dialog);
-        auto *advanced = new QPushButton(tr("Search All Registered Settings / Profiles…"),&dialog);layout->addWidget(advanced);connect(advanced,&QPushButton::clicked,&dialog,[this]{settingsCenter();});
         auto *categories = new QTabWidget(&dialog);
         layout->addWidget(categories);
         const auto makePage = [categories](const QString &name) {
