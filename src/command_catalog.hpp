@@ -22,6 +22,8 @@ inline QString commandCategory(const QString &key) {
     if (lower.endsWith(" / go to definition") || lower.endsWith(" / go to declaration") ||
         lower.endsWith(" / find references"))
         return "Go";
+    if (lower.endsWith(" / rename symbol…"))
+        return "Code";
     if (lower.startsWith("selection /") || lower.contains("selection tools /") ||
         lower.contains("selection operations /") || lower.contains("multiple cursors /"))
         return "Selection";

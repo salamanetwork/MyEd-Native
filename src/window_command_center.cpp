@@ -40,7 +40,8 @@ void Window::registerCommand(QAction *action, const QString &key, const QString 
             return;
         }
     const auto rawTitle = cleanCommandText(action->text());
-    const auto display = title.isEmpty()
+    const auto display = rawTitle == "With last saved" ? QString("Compare with Last Saved")
+                         : title.isEmpty()
                              ? (rawTitle == "Reset" || rawTitle == "Zoom in" || rawTitle == "Zoom out"
                                     ? key.section(" / ", -2, -2) + " — " + rawTitle
                                     : rawTitle)
@@ -139,9 +140,11 @@ void Window::refineUserExperience() {
         registerCommand(a, category + " / " + title, category);
         return a;
     };
-    create(tr("Command Center…"), "Tools", [this] {
+    auto *center = create(tr("Command Center…"), "Tools", [this] {
         commandCenter();
-    })->setShortcut(QKeySequence("Ctrl+Alt+Shift+P"));
+    });
+    center->setShortcut(QKeySequence("Ctrl+Alt+K"));
+    center->setProperty("myedDefaultShortcuts", QStringList{"Ctrl+Alt+K"});
     create(tr("Menus and Toolbar…"), "Settings", [this] {
         menuEditor();
     })->setObjectName("MenuEditor");
@@ -189,6 +192,16 @@ void Window::refineUserExperience() {
             tree.setRootIndex(model.index(path));
         } else
             openFile(path);
+    });
+    create(tr("Remove Workspace Favorite…"), "Workspace", [this] {
+        auto list = QSettings().value("explorer/favorites").toStringList();
+        bool ok;
+        const auto path =
+            QInputDialog::getItem(this, tr("Remove Workspace Favorite"), tr("Path"), list, 0, false, &ok);
+        if (ok) {
+            list.removeAll(path);
+            QSettings().setValue("explorer/favorites", list);
+        }
     });
     // Preserve older customized shortcut keys even when the command has moved.
     QSettings settings;
@@ -264,7 +277,7 @@ void Window::rebuildCommandMenus() {
         {"Settings",
          {"Settings Center — Search / Profiles…", "Preferences…", "Keyboard Shortcuts…", "Menus and Toolbar…",
           "Live Theme and Syntax Colors…", "Current Language Appearance…"}},
-        {"Help", {"About MyEd…", "Diagnostics"}}};
+        {"Help", {"About MyEd…", "Diagnostics…"}}};
     for (const auto &entry : commandCatalog)
         if (entry.action) {
             entry.action->setProperty("uxDefaultVisible",

@@ -27,6 +27,17 @@ bool Window::verifyRefinedUx(QApplication &app) {
             ++preferenceCount;
             preferences = e.action;
         }
+        if (!this->actions().contains(e.action))
+            return false;
+        if (e.title == "Command Center…") {
+            if (e.action->shortcut() != QKeySequence("Ctrl+Alt+K") ||
+                !e.action->property("myedDefaultShortcuts").toStringList().contains("Ctrl+Alt+K"))
+                return false;
+            for (const auto &other : commandCatalog)
+                if (other.action && other.action != e.action &&
+                    other.action->shortcuts().contains(e.action->shortcut()))
+                    return false;
+        }
         if (e.action->property("myedCommandKey").toString() != e.legacyKey)
             return false;
     }
