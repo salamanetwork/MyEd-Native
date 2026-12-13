@@ -502,6 +502,7 @@ public:
         setTextCursor(cursor); ensureCursorVisible();
     }
     void setInlayLabels(const QJsonArray &hints) { inlayLabels = hints; viewport()->update(); }
+    void refreshInsightDecorations() { markLine(); viewport()->update(); }
     bool scopeHighlight = false, stickyScope = false, actionsAvailable = false;
     std::function<void()> requestCodeActions;
 

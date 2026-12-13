@@ -49,6 +49,7 @@ public:
                 if (live() && enabled("diagnostics")) diagnostics(v);
             };
             client->references = [this, live](const QJsonArray &v) { if (live()) references(v); };
+            client->applyEdit = [this, live](const QJsonObject &edit, std::function<void(bool)> reply) { if (live() && enabled("actions") && applyEdit) applyEdit(edit, std::move(reply)); else reply(false); };
             client->rename = [this, live](const QJsonObject &v) { if (live()) rename(v); };
             client->definition = [this, live](const QJsonValue &v) { if (live()) definition(v); };
             client->hover = [this, live](quint64 id, const QJsonValue &v) { if (live()) hover(id, v); };
@@ -99,6 +100,7 @@ public:
     bool requestCompletions(int line, int column, quint64 id) { return enabled("completion") && active && active->requestCompletions(line, column, id); }
     bool requestSignature(int line, int column, quint64 id) { return enabled("signature") && active && active->requestSignature(line, column, id); }
     std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {}, diagnostics = [](const QJsonArray &) {}, references = [](const QJsonArray &) {};
+    std::function<void(const QJsonObject &, std::function<void(bool)>)> applyEdit;
     std::function<void(const QJsonObject &)> rename = [](const QJsonObject &) {};
     std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};
     std::function<void(quint64, const QJsonValue &)> hover = [](quint64, const QJsonValue &) {}, completions = [](quint64, const QJsonValue &) {};

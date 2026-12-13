@@ -23,7 +23,7 @@ void Window::showAdvancedSearch() {
     QComboBox scope; scope.addItems({tr("Project / Folder"), tr("Open Files"), tr("Modified Files — dirty editors and Git HEAD diff"), tr("Current Scope — innermost block")}); form.addRow(tr("Scope"), &scope);
     QComboBox language; language.addItem(tr("All Languages"), ""); QSet<QString> languages;
     for (const auto &p : languageServerPresets().keys()) languages.insert(p); for (const auto &s : additionalBuiltInSyntax()) languages.insert(s.name); for (const auto &s : syntaxDefinitions()) languages.insert(s.name);
-    auto sorted = languages.values(); sorted.sort(); for (const auto &s : sorted) language.addItem(s, s); form.addRow(tr("Language"), &language);
+    QStringList sorted = languages.values(); sorted.sort(); for (const auto &s : sorted) language.addItem(s, s); form.addRow(tr("Language"), &language);
     QLineEdit patterns("*"); form.addRow(tr("File patterns, separated by ;"), &patterns);
     QComboBox saved; saved.setEditable(false); QComboBox history; history.addItems(QSettings().value("advancedSearch/history").toStringList());
     form.addRow(tr("Saved searches"), &saved); form.addRow(tr("Recent queries"), &history);

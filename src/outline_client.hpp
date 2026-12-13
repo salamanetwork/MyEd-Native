@@ -20,6 +20,7 @@
 #include <functional>
 #include <QProcessEnvironment>
 #include <QElapsedTimer>
+#include <QPointer>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -119,7 +120,7 @@ public:
         debounce.setInterval(280);
         connect(&debounce, &QTimer::timeout, this, [this] { synchronize(); });
     }
-    ~OutlineClient() override { stop(); }
+    ~OutlineClient() override { generic.clear(); stop(); }
     void start(const QString &program, const QStringList &arguments, const QString &directory) {
         stop();
         lastProgram = program; lastArguments = arguments; lastState = "Starting"; capabilities = {};
@@ -161,7 +162,7 @@ public:
         process.start(executable, actualArguments);
     }
     void stop() {
-        stopping = true; ++restartGeneration; initializeTimeout.stop(); cancelGeneric("Request canceled.");
+        stopping = true; ++restartGeneration; initializeTimeout.stop(); generic.clear(); measured.clear();
         lastState = "Stopped"; debounce.stop();
         if (process.state() != QProcess::NotRunning) {
             if (ready) {
@@ -241,6 +242,7 @@ public:
             {"context", QJsonObject{{"includeDeclaration", true}}}}, referencesId);
         return true;
     }
+    std::function<void(const QJsonObject &, std::function<void(bool)>)> applyEdit;
     std::function<void(const QJsonArray &)> references = [](const QJsonArray &) {};
     bool requestRename(int line, int column, const QString &name) {
         if (!ready || currentUri.isEmpty()) return false;
@@ -416,6 +418,12 @@ private:
         }
         if (!method.isEmpty() && !id.isUndefined()) {
             QJsonObject reply{{"jsonrpc", "2.0"}, {"id", id}};
+            if (method == "workspace/applyEdit" && applyEdit) {
+                const QPointer<OutlineClient> guard(this);
+                applyEdit(response.value("params").toObject().value("edit").toObject(), [guard, id](bool accepted) {
+                    if (guard && guard->running()) guard->write({{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"applied", accepted}, {"failureReason", accepted ? "" : "User canceled or edits could not be validated."}}}});
+                }); return;
+            }
             if (method == "workspace/configuration") {
                 QJsonArray config;
                 const auto items = response.value("params").toObject().value("items").toArray();

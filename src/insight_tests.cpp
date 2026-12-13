@@ -46,5 +46,8 @@ int verifyInsightTools(QApplication &app) {
     if (!received) return 135;
     received = false; client.request("textDocument/definition", {}, "definitionProvider", [&](const QJsonObject &r) { received = true; response = r; }); client.update(folder.filePath("sample.cpp"), "cpp", "int changed;");
     if (!waitInsight([&] { return received; }) || !response.contains("error")) return 136;
+    bool reviewed = false; client.applyEdit = [&](const QJsonObject &edit, std::function<void(bool)> reply) { reviewed = edit.contains("changes"); reply(false); };
+    client.request("workspace/executeCommand", {{"command", "test"}}, "executeCommandProvider", [](const QJsonObject &) {});
+    if (!waitInsight([&] { return reviewed; })) return 137;
     client.stop(); return 0;
 }

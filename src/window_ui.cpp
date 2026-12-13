@@ -226,6 +226,7 @@ Window::Window() : outline(this) {
         connect(&problems, &QTreeWidget::itemActivated, this,
                 [this](QTreeWidgetItem *item) { navigateSymbol(item); });
         outline.diagnostics = [this](const QJsonArray &entries) { currentDiagnostics = entries; showDiagnostics(entries); };
+        outline.applyEdit = [this](const QJsonObject &edit, std::function<void(bool)> reply) { reply(previewRename({{"result", edit}})); };
         outline.rename = [this](const QJsonObject &response) { previewRename(response); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.completions = [this](quint64 id, const QJsonValue &result) {

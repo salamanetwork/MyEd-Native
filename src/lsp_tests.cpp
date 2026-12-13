@@ -30,6 +30,7 @@ int runMockLanguageServer(const QString &name) {
         const auto message = QJsonDocument::fromJson(QByteArray::fromStdString(body)).object();
         const auto id = message.value("id");
         const auto method = message.value("method").toString();
+        if (method.isEmpty()) continue;
         if (id.isUndefined()) {
             if (method == "textDocument/didOpen" || method == "textDocument/didChange") {
                 const auto doc = message.value("params").toObject().value("textDocument").toObject();
@@ -43,12 +44,13 @@ int runMockLanguageServer(const QString &name) {
         QJsonValue result;
         if (method == "initialize") {
             QJsonObject caps{{"hoverProvider", true}, {"documentSymbolProvider", true}};
-            if (name == "insight") for (const auto &cap : {"inlayHintProvider", "definitionProvider", "codeActionProvider", "callHierarchyProvider", "typeHierarchyProvider", "workspaceSymbolProvider", "documentFormattingProvider", "documentRangeFormattingProvider"}) caps.insert(cap, true);
+            if (name == "insight") for (const auto &cap : {"inlayHintProvider", "definitionProvider", "codeActionProvider", "callHierarchyProvider", "typeHierarchyProvider", "workspaceSymbolProvider", "documentFormattingProvider", "documentRangeFormattingProvider", "executeCommandProvider"}) caps.insert(cap, true);
             result = QJsonObject{{"capabilities", caps}};
         }
         else if (method == "textDocument/hover") result = QJsonObject{{"contents", name}};
         else if (method == "textDocument/documentSymbol" || name == "insight") result = QJsonArray{};
         write({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
+        if (name == "insight" && method == "workspace/executeCommand") write({{"jsonrpc", "2.0"}, {"id", "mock-edit"}, {"method", "workspace/applyEdit"}, {"params", QJsonObject{{"edit", QJsonObject{{"changes", QJsonObject{}}}}}}});
     }
     return 0;
 }

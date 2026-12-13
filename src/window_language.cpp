@@ -421,9 +421,9 @@ void Window::requestRename() {
         statusBar()->showMessage(tr("The language server is still starting."), 5000);
 }
 
-void Window::previewRename(const QJsonObject &response) {
+bool Window::previewRename(const QJsonObject &response) {
     const auto error = response.value("error").toObject().value("message").toString();
-    if (!error.isEmpty()) { problem(error); return; }
+    if (!error.isEmpty()) { problem(error); return false; }
     const auto result = response.value("result").toObject();
     auto changes = result.value("changes").toObject();
     for (const auto &entry : result.value("documentChanges").toArray()) {
@@ -432,18 +432,18 @@ void Window::previewRename(const QJsonObject &response) {
         const auto uri = descriptor.value("uri").toString();
         if (descriptor.contains("version") && !descriptor.value("version").isNull()) {
             if (!outline.activeClient() || !outline.activeClient()->matchesVersion(uri, descriptor.value("version").toInt(-1))) {
-                problem(tr("The server edit refers to a stale or unknown document version.")); return;
+                problem(tr("The server edit refers to a stale or unknown document version.")); return false;
             }
         }
         if (uri.isEmpty() || changes.contains(uri)) {
             problem(tr("This rename includes unsupported file operations."));
-            return;
+            return false;
         }
         changes.insert(uri, change.value("edits"));
     }
     if (changes.isEmpty()) {
         statusBar()->showMessage(tr("The language server returned no rename edits."), 5000);
-        return;
+        return false;
     }
 
     struct Edit { int start, end; QString replacement; };
@@ -462,7 +462,7 @@ void Window::previewRename(const QJsonObject &response) {
         const auto path = QFileInfo(url.toLocalFile()).canonicalFilePath();
         if (!url.isLocalFile() || path.isEmpty() || !file.value().isArray()) {
             problem(tr("Rename targets an unavailable file."));
-            return;
+            return false;
         }
         const auto *open = findOpen(path);
         QString text;
@@ -472,13 +472,13 @@ void Window::previewRename(const QJsonObject &response) {
             QFile input(path);
             if (!input.open(QIODevice::ReadOnly) || input.size() > 4 * 1024 * 1024) {
                 problem(tr("Could not read rename target %1.").arg(path));
-                return;
+                return false;
             }
             QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
             text = decoder(input.readAll());
             if (decoder.hasError() || text.contains(QChar::Null)) {
                 problem(tr("Rename requires UTF-8 text files."));
-                return;
+                return false;
             }
             text.replace("\r\n", "\n");
         }
@@ -497,7 +497,7 @@ void Window::previewRename(const QJsonObject &response) {
             const int end = offset(range.value("end").toObject());
             if (start < 0 || end < start || !edit.value("newText").isString()) {
                 problem(tr("The language server supplied an invalid rename range."));
-                return;
+                return false;
             }
             const auto replacement = edit.value("newText").toString();
             target.edits.append(Edit{start, end, replacement});
@@ -511,7 +511,7 @@ void Window::previewRename(const QJsonObject &response) {
         for (qsizetype i = 1; i < target.edits.size(); ++i) {
             if (target.edits.at(i).end > target.edits.at(i - 1).start) {
                 problem(tr("The language server supplied overlapping rename ranges."));
-                return;
+                return false;
             }
         }
         plan.append(std::move(target));
@@ -530,14 +530,14 @@ void Window::previewRename(const QJsonObject &response) {
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.exec() != QDialog::Accepted) return false;
 
     for (const auto &target : plan) {
         if (!findOpen(target.path)) openFile(target.path, false);
         const auto *doc = findOpen(target.path);
         if (!doc || doc->source->isReadOnly() || doc->source->toPlainText() != target.original) {
             problem(tr("Rename canceled because a target changed or is read-only."));
-            return;
+            return false;
         }
     }
     for (const auto &target : plan) {
@@ -551,4 +551,5 @@ void Window::previewRename(const QJsonObject &response) {
         cursor.endEditBlock();
     }
     statusBar()->showMessage(tr("Rename applied in open editors. Save the files to write the changes."), 7000);
+    return true;
 }

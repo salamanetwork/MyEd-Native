@@ -105,7 +105,8 @@ void Window::moveNavigation(int direction) {
 void Window::updateInsight() {
     if (!breadcrumbLabel) return;
     auto *doc = current(); if (!doc) { breadcrumbLabel->clear(); return; }
-    auto *editor = doc->source; editor->scopeHighlight = QSettings().value("insight/highlightScope", false).toBool(); editor->stickyScope = QSettings().value("insight/stickyScope", false).toBool();
+    auto *editor = doc->source; const bool previousHighlight = editor->scopeHighlight; editor->scopeHighlight = QSettings().value("insight/highlightScope", false).toBool(); editor->stickyScope = QSettings().value("insight/stickyScope", false).toBool();
+    if (previousHighlight != editor->scopeHighlight) editor->refreshInsightDecorations();
     const auto scopes = (breadcrumbBar->isVisible() || editor->stickyScope || editor->scopeHighlight) ? editor->scopeNames() : QStringList{};
     breadcrumbLabel->setText((doc->path.isEmpty() ? tr("Untitled") : QFileInfo(doc->path).fileName()) + "  ›  " + scopes.join("  ›  ") + tr("  [depth %1]").arg(editor->bracketDepth()));
     breadcrumbLabel->setToolTip(doc->path); editor->viewport()->update();
@@ -206,6 +207,7 @@ void Window::languageTool(const QString &tool) {
                 };
                 for (const auto &entry : entries) append(entry.toObject(), nullptr, 0);
                 connect(tree, &QTreeWidget::itemExpanded, panel, [this, tree, append, method, tool, guard](QTreeWidgetItem *row) {
+                    if (!guard || current() != guard) return;
                     const int depth = row->data(0, Qt::UserRole + 1).toInt(); if (depth >= 20 || row->data(0, Qt::UserRole + 2).toBool()) return; row->setData(0, Qt::UserRole + 2, true);
                     const QPointer<QTreeWidget> safe(tree); const auto item = row->data(0, Qt::UserRole).toJsonObject();
                     outline.request(method, {{"item", item}}, {}, [this, safe, row, append, tool, guard, depth](const QJsonObject &answer) {
@@ -247,7 +249,7 @@ void Window::showCodeActions(const QString &kind) {
 }
 void Window::chooseCodeAction(const QJsonObject &action) {
     if (action.contains("disabled")) return;
-    if (action.contains("edit")) { previewRename({{"result", action.value("edit")}}); return; }
+    if (action.contains("edit")) { if (!previewRename({{"result", action.value("edit")}}) || !action.contains("command")) return; }
     if (action.contains("command")) {
         auto command = action.value("command").isString() ? action : action.value("command").toObject();
         if (QMessageBox::question(this, tr("Run Language Server Command"), tr("Run %1? This command is executed by the language server.").arg(command.value("command").toString())) != QMessageBox::Yes) return;
