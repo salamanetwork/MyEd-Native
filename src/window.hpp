@@ -16,9 +16,14 @@
 #include <memory>
 
 class QCheckBox;
+class QComboBox;
+class QFileSystemWatcher;
 class QMenu;
 class QToolBar;
 class ExtensionHost;
+class DapClient;
+class TaskGraphRunner;
+class TestExplorer;
 struct DiskWatchState;
 
 struct Project { QString file; QString name; QString root; };
@@ -71,6 +76,8 @@ private:
     QAction *closeWorkspaceAction = nullptr;
     QAction *closeProjectAction = nullptr;
     QList<Project> projects;
+    QStringList workspaceRoots;
+    QListWidget *rootList = nullptr;
     QString workspace;
     QString standaloneFolder;
     QString activeRoot;
@@ -94,6 +101,16 @@ private:
     QString runningIndexRoot;
     QTimer indexTimer;
 
+    void addWorkspaceTools(QMenu *tools);
+    void applyProjectEditorSettings(Document *doc);
+    QVariantMap effectiveEditorSettings(const QString &path, QMap<QString,QString> *sources = nullptr) const;
+    void showEffectiveEditorSettings();
+    void configureRootEditor();
+    void discoverProjectTools();
+    void configureWslProject();
+    QString rootForFile(const QString &path) const;
+    QFileSystemWatcher *projectWatcher = nullptr;
+    QTimer indexWatchDebounce,indexSafetyPoll;
     void indexWorkspace();
     void scanWorkspace();
     void cancelProjectIndex();
@@ -132,6 +149,32 @@ private:
     void recoverDocuments();
     void runProjectTask(bool build, bool configure = false);
     void runTaskCommand(const QString &command, const QByteArray &input = {});
+    void addTestTools(QMenu *tools);
+    void importCoverage();
+    QHash<QString,QMap<int,int>> coverageData;
+    void addDebugTools(QMenu *tools);
+    void showDebugPanel();
+    void configureDebug();
+    void startDebug(bool attach = false);
+    void debugCommand(const QString &command);
+    void syncBreakpoints(const std::function<void()> &done = {});
+    void registerDebugDocument(Document *doc);
+    void refreshDebugStack(int thread);
+    void refreshDebugVariables(int frame);
+    void refreshDebugWatches();
+    void addDebugVariables(QTreeWidgetItem *parent, const QJsonArray &values, int parentReference);
+    DapClient *debugger = nullptr;
+    QTreeWidget *debugStack = nullptr, *debugVariables = nullptr, *debugWatches = nullptr;
+    QPlainTextEdit *debugOutput = nullptr;
+    QDockWidget *debugDock = nullptr;
+    QComboBox *debugThreads = nullptr;
+    int debugThread = 0, debugFrame = 0, debugGeneration = 0, debugWatchGeneration = 0;
+    QString debugRoot;
+    bool debugAttached = false, debugStopped = false, debugConfigured = false;
+    void addTaskFlowTools(QMenu *tools);
+    void taskFlowDialog();
+    TaskGraphRunner *taskGraph = nullptr;
+    QJsonArray taskDiagnostics;
     void addTaskTools(QMenu *tools);
     void configureProjectRuntime();
     void runCurrentWithRuntime(const QByteArray &input);

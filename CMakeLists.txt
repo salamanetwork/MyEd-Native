@@ -18,7 +18,12 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
   src/window_recovery.cpp
   src/window_git.cpp
+  src/window_debug.cpp
+  src/window_tests.cpp
+  src/window_task_flow.cpp
+  src/window_project_environment.cpp
   src/batch151_tests.cpp
+  src/debug_task_tests.cpp
   src/window_insight.cpp
   src/window_advanced_search.cpp
   src/insight_tests.cpp
@@ -68,4 +73,4 @@ qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTE
 install(SCRIPT ${deployment})
 enable_testing()
 add_test(NAME native_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
-set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 45)
+set_tests_properties(native_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)

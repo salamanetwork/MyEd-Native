@@ -43,10 +43,13 @@ public:
     bool run(const QString &command) {
         if (command.trimmed().isEmpty() || process.state() != QProcess::NotRunning) return false;
 #ifdef Q_OS_WIN
-        const auto shell = QStandardPaths::findExecutable("powershell.exe");
-        const QStringList arguments{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + command};
+        auto shell = QStandardPaths::findExecutable("powershell.exe");
+        QStringList arguments{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + command};
 #else
         const QString shell = "/bin/sh"; const QStringList arguments{"-c", command};
+#endif
+#ifdef Q_OS_WIN
+        if(!environment.value("MYED_WSL_ROOT").isEmpty()){shell=QStandardPaths::findExecutable("wsl.exe");arguments.clear();const auto distribution=environment.value("MYED_WSL_DISTRO");if(!distribution.isEmpty())arguments<<"--distribution"<<distribution;arguments<<"--cd"<<environment.value("MYED_WSL_ROOT")<<"--exec"<<"/bin/sh"<<"-lc"<<command;}
 #endif
         if (shell.isEmpty()) { output.appendPlainText(tr("The task shell could not be located.")); return false; }
         return runProgram(shell, arguments, command);
@@ -68,6 +71,7 @@ public:
     void stop() { if (process.state() != QProcess::NotRunning) { canceled = true; process.kill(); } }
     void focusInput() { input.setFocus(); }
     std::function<void(const QString &, int, int)> openDiagnostic;
+    std::function<void(const QString &,int,int,const QString &)> diagnosticFound;
     std::function<void(const QJsonObject &)> completed;
     QString directory, logDirectory;
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -94,8 +98,12 @@ private:
     QFile log;
     qint64 logBytes = 0;
     bool settled = true, canceled = false;
+    QByteArray diagnosticBuffer;
     void drain() {
         const auto bytes = process.readAll();
+        diagnosticBuffer += bytes;
+        while (diagnosticBuffer.contains('\n')) { const int end=diagnosticBuffer.indexOf('\n');const auto line=QString::fromUtf8(diagnosticBuffer.left(end)).trimmed();diagnosticBuffer.remove(0,end+1);auto match=QRegularExpression(R"(^(.+?):(\d+)(?::(\d+))?:\s*(.*)$)").match(line);if(!match.hasMatch())match=QRegularExpression(R"(^(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(.*)$)").match(line);if(match.hasMatch()&&diagnosticFound)diagnosticFound(match.captured(1),match.captured(2).toInt(),match.captured(3).toInt(),match.captured(4)); }
+        if(diagnosticBuffer.size()>16384)diagnosticBuffer=diagnosticBuffer.right(16384);
         if (log.isOpen()) {
             const qint64 available = 8 * 1024 * 1024 - 128 - logBytes;
             const auto part = bytes.left(qMax<qint64>(0, available));

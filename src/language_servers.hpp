@@ -35,7 +35,7 @@ public:
         active = sessions.value(key + '\n' + root);
         return active && active->running();
     }
-    void start(const QString &program, const QStringList &args, const QString &root) {
+    void start(const QString &program, const QStringList &args, const QString &root, const QString &remoteRoot = {}) {
         const auto identity = selectedKey + '\n' + root;
         auto *client = sessions.value(identity);
         if (!client) {
@@ -58,10 +58,10 @@ public:
             client->status = [this, identity](const QString &v) { status(identity.section('\n', 0, 0) + ": " + v); };
         }
         active = client;
-        const auto command = program + '\n' + args.join('\n');
+        const auto command = program + '\n' + args.join('\n') + '\n' + remoteRoot;
         if (!client->running() || commands.value(identity) != command) {
             diagnosticCache.remove(client);
-            commands.insert(identity, command); client->start(program, args, root);
+            commands.insert(identity, command); client->setPathMapping(root,remoteRoot); client->start(program, args, root);
         }
     }
     void stop() { if (active) active->stop(); }

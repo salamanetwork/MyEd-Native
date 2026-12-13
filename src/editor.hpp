@@ -298,6 +298,9 @@ public:
         }
         updateGutter();
     }
+    void applyProjectIndent(int width, bool spaces, int tabs) {
+        indentWidth=qBound(1,width,16); useSpaces=spaces;setTabStopDistance(fontMetrics().horizontalAdvance(' ')*qBound(1,tabs,16));
+    }
     void applyIndentSettings() {
         history.setLimit(QSettings().value("editor/historyLimit", 20).toInt());
         QSettings settings;
@@ -505,6 +508,8 @@ public:
     void refreshInsightDecorations() { markLine(); viewport()->update(); }
     bool scopeHighlight = false, stickyScope = false, actionsAvailable = false;
     std::function<void()> requestCodeActions;
+    QMap<int,QColor> breakpoints; std::function<void(int)> breakpointActivated; int executionLine = -1;
+    QMap<int,int> coverage;
     QMap<int,int> gitMarkers; std::function<void(int)> gitLineActivated;
     void updateGitMarkers(const QMap<int,int> &markers) { gitMarkers = markers; gutter.update(); }
 
@@ -1044,14 +1049,16 @@ private:
     protected:
         void paintEvent(QPaintEvent *) override {
             owner->paintNumbers(this);
+            QPainter points(this); auto pointBlock = owner->firstVisibleBlock(); while (pointBlock.isValid()) { const int y = qRound(owner->blockBoundingGeometry(pointBlock).translated(owner->contentOffset()).top()); if (y > height()) break; const int n = pointBlock.blockNumber(); if (owner->breakpoints.contains(n)) { points.setPen(owner->breakpoints[n]); points.setBrush(owner->breakpoints[n]); points.drawEllipse(QPoint(11,y+owner->fontMetrics().height()/2),5,5); } if (owner->executionLine == n) { points.setBrush(QColor("#ffcc00")); points.drawRect(18,y+2,7,7); } if (owner->coverage.contains(n)) points.fillRect(26,y,3,owner->fontMetrics().height(),owner->coverage[n] > 0 ? QColor("#3fb950") : QColor("#f85149")); pointBlock = pointBlock.next(); }
             QPainter marker(this); auto block = owner->firstVisibleBlock();
             while (block.isValid()) { const int top = qRound(owner->blockBoundingGeometry(block).translated(owner->contentOffset()).top()); if (top > height()) break; const int kind = owner->gitMarkers.value(block.blockNumber()); if (kind && block.isVisible()) marker.fillRect(0, top, 4, qMax(3, qRound(owner->blockBoundingRect(block).height())), kind == 1 ? QColor("#3fb950") : kind == 2 ? QColor("#58a6ff") : QColor("#f85149")); block = block.next(); }
 
-            if (owner->actionsAvailable) { QPainter p(this); p.setPen(Qt::NoPen); p.setBrush(palette().color(QPalette::Highlight)); p.drawEllipse(QPoint(6, owner->cursorRect().center().y()), 4, 4); }
+            if (owner->actionsAvailable) { QPainter p(this); p.setPen(Qt::NoPen); p.setBrush(palette().color(QPalette::Highlight)); p.drawEllipse(QPoint(22, owner->cursorRect().center().y()), 4, 4); }
         }
         void mousePressEvent(QMouseEvent *event) override {
             if (event->position().x() < 5 && owner->gitLineActivated) { const int line = owner->cursorForPosition(QPoint(0, event->position().y())).blockNumber(); if (owner->gitMarkers.contains(line)) owner->gitLineActivated(line); return; }
-            if (event->position().x() < 14 && qAbs(event->position().y() - owner->cursorRect().center().y()) < owner->fontMetrics().height() && owner->actionsAvailable && owner->requestCodeActions) owner->requestCodeActions();
+            if (event->position().x() >= 5 && event->position().x() <= 17 && owner->breakpointActivated) { owner->breakpointActivated(owner->cursorForPosition(QPoint(0,event->position().y())).blockNumber()); return; }
+            if (event->position().x() >= 18 && event->position().x() < 29 && qAbs(event->position().y() - owner->cursorRect().center().y()) < owner->fontMetrics().height() && owner->actionsAvailable && owner->requestCodeActions) owner->requestCodeActions();
         }
     private:
         Editor *owner;
@@ -1146,7 +1153,7 @@ private:
     Syntax *highlighter;
 
     void updateGutter() {
-        const auto width = 14 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
+        const auto width = 32 + fontMetrics().horizontalAdvance('9') * QString::number(blockCount()).size();
         const int mapWidth = minimap.isHidden() ? 0 : 86;
         const int padding = readingMode ? qMax(0, (contentsRect().width() - int(width) - mapWidth - fontMetrics().horizontalAdvance('M') * readingColumns) / 2) : 0;
         if (viewportMargins().left() != width + padding || viewportMargins().right() != mapWidth + padding)

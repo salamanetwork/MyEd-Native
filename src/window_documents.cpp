@@ -171,6 +171,9 @@ void Window::addDocument(const QString &path, const QString &text) {
         connect(doc->source, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateEditorStatus(); });
         connect(doc->source, &QPlainTextEdit::selectionChanged, this, [this] { updateEditorStatus(); });
         label(doc);
+        registerDebugDocument(doc);
+        doc->source->coverage=coverageData.value(doc->path);
+        applyProjectEditorSettings(doc);
         const auto foldKey = "editor/folds/" + QString::fromUtf8(doc->path.toUtf8().toHex());
         const auto foldState = QSettings().value(foldKey).toMap();
         if (!doc->path.isEmpty() && QSettings().value("insight/rememberFolds", true).toBool() &&
@@ -357,7 +360,13 @@ bool Window::save(Document *doc, bool as) {
             }
         }
         QSaveFile file(path);
+        const auto configured = effectiveEditorSettings(path);
         auto text = doc->source->toPlainText();
+        if (configured.value("trim_trailing_whitespace").toString()=="true") { auto lines=text.split('\n'); for(auto &line:lines)while(line.endsWith(' ')||line.endsWith('\t'))line.chop(1); text=lines.join('\n'); }
+        if (configured.value("insert_final_newline").toString()=="true"&&!text.endsWith('\n'))text+='\n';
+        if (text!=doc->source->toPlainText()) { auto cursor=doc->source->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(text);cursor.endEditBlock(); }
+        const auto ending=configured.value("end_of_line").toString();if(ending=="lf")doc->lineEnding="\n";if(ending=="crlf")doc->lineEnding="\r\n";if(ending=="cr")doc->lineEnding="\r";
+        const auto charset=configured.value("charset").toString();if(charset=="utf-8"||charset=="utf-8-bom"){doc->encodingName="UTF-8";doc->utf8Bom=charset.endsWith("bom");}else if(charset=="latin1")doc->encodingName="ISO-8859-1";else if(charset=="utf-16le")doc->encodingName="UTF-16LE";else if(charset=="utf-16be")doc->encodingName="UTF-16BE";
         if (doc->lineEnding != "\n") text.replace("\n", QString::fromLatin1(doc->lineEnding));
         const auto codec = doc->encodingName == "System" ? std::optional<QStringConverter::Encoding>(QStringConverter::System)
             : QStringConverter::encodingForName(doc->encodingName.toUtf8());
@@ -582,4 +591,3 @@ void Window::runTaskCommand(const QString &command, const QByteArray &input) {
     console.directory = activeRoot; console.environment = ProjectPreferences::environment(activeRoot); configureTaskLogDirectory();
     if (!console.setInput(input) || !console.run(command)) statusBar()->showMessage(tr("A task is already running or the shell is unavailable."), 4000);
 }
-

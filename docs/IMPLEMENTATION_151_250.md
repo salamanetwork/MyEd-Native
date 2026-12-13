@@ -24,7 +24,13 @@ Modules planned:
 - Projects 241–250: multiple roots and settings per root, EditorConfig provenance,
   build/tool/WSL discovery, changed-only persistent background indexing and watching.
 
-Initial dependency files downloaded; code implementation in progress.
+Initial implementation now covers the six modules. Windows checkpoint run 49070513061
+failed on Windows RPC `small` macro collision in libvterm header and mixed-type
+qBound; both fixed locally. DAP/mock tests, task DAG, test explorer, root settings,
+EditorConfig, WSL URI mapping and multi-root persistent watch indexing added after
+that checkpoint. Full compilation and interactive validation remain pending.
+Local current branch: work/batch-151-250; remote feature/batch-151-250 at
+ce5395943675f0c4400ac451a4fb87c33494f30d (partial checkpoint only).
 Validation: diff checks, meaningful helper/protocol tests, Windows CI and installer.
 Real shell TUIs, actual debug adapters and external tools still need manual acceptance.
 Do not add subagents: current instructions prohibit delegation without explicit request.

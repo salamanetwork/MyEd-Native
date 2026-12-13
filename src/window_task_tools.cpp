@@ -58,7 +58,9 @@ void Window::runCurrentWithRuntime(const QByteArray &input) {
     }
     if (program.isEmpty()) { configureProjectRuntime(); return; }
     QStringList arguments; for (const auto &argument : config.value("arguments").toArray()) arguments.append(argument.toString());
-    arguments.append(current()->path);
+    auto sourcePath=current()->path;
+    if(QFileInfo(program).fileName().compare("wsl.exe",Qt::CaseInsensitive)==0){const auto selected=QSettings().value("wsl/"+QString::fromUtf8(activeRoot.toUtf8().toHex())).toMap();const auto linuxRoot=selected.value("linuxRoot").toString();if(!linuxRoot.isEmpty())sourcePath=linuxRoot+'/'+QDir(activeRoot).relativeFilePath(sourcePath);}
+    arguments.append(sourcePath);
     console.directory = activeRoot; console.environment = ProjectPreferences::environment(activeRoot); configureTaskLogDirectory();
     if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, console.environment.value("PATH").split(QDir::listSeparator()));
     if (program.isEmpty()) { problem(tr("The configured runtime could not be found.")); return; }

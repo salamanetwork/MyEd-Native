@@ -12,13 +12,16 @@
 #include <QStringConverter>
 #include <QRegularExpression>
 #include <QSet>
+#include <QCryptographicHash>
 #include <atomic>
 #include <future>
 #include <memory>
 
 struct ProjectIndexResult {
     QHash<QString, QSet<QString>> words;
-    int files = 0, skipped = 0;
+    int files = 0, skipped = 0, reused = 0;
+    QSet<QString> directories;
+    QStringList watchedFiles;
     bool canceled = false;
     QString error;
 };
@@ -37,6 +40,7 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
     QStringList pending{root};
     const QRegularExpression identifier(QStringLiteral("[\\p{L}_][\\p{L}\\p{N}_]{1,127}"));
     const auto paths = collectProjectFiles(root, excluded, honorGit, reveal, cancel);
+    result.directories.insert(root);
     for (const auto &filename : paths) {
             if (cancel->load()) break;
             const QFileInfo info(filename);
@@ -44,6 +48,7 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
             const auto language = info.fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0
                 ? QStringLiteral("CMake") : languages.value(info.suffix().toLower());
             if (language.isEmpty() || info.size() > 8 * 1024 * 1024) { ++result.skipped; continue; }
+            result.directories.insert(info.absolutePath());result.watchedFiles.append(path);
             const auto key = QDir(root).relativeFilePath(path);
             const auto stamp = QString::number(info.lastModified().toMSecsSinceEpoch());
             auto entry = previous.value(key).toObject();
@@ -51,7 +56,7 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
             if (entry.value("mtime").toString() == stamp &&
                 entry.value("size").toString() == QString::number(info.size()) &&
                 entry.value("language").toString() == language) {
-                words = entry.value("words").toArray();
+                words = entry.value("words").toArray(); ++result.reused;
             } else {
                 QFile file(path);
                 if (!file.open(QIODevice::ReadOnly)) { ++result.skipped; continue; }
@@ -83,4 +88,19 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
             result.error = file.errorString();
     }
     return result;
+}
+
+inline ProjectIndexResult buildWorkspaceIndex(const QString &joinedRoots,const QString &cacheFolder,
+    const QHash<QString,QString> &languages,const QStringList &excluded,bool honorGit,bool reveal,
+    const std::shared_ptr<std::atomic_bool> &cancel,const std::shared_ptr<std::atomic_int> &progress) {
+    ProjectIndexResult combined;
+    for(const auto &root:joinedRoots.split('\n',Qt::SkipEmptyParts)) {
+        if(cancel->load())break;if(QDir(root).isRoot()||QDir(root)==QDir::home())continue;
+        const auto digest=QCryptographicHash::hash(root.toUtf8(),QCryptographicHash::Sha256).toHex();
+        auto result=buildProjectIndex(root,QDir(cacheFolder).filePath(QString::fromLatin1(digest)+".json"),languages,excluded,honorGit,reveal,cancel,progress);
+        combined.files+=result.files;combined.skipped+=result.skipped;combined.directories.unite(result.directories);combined.watchedFiles+=result.watchedFiles;combined.reused+=result.reused;
+        for(auto i=result.words.cbegin();i!=result.words.cend();++i){auto &words=combined.words[i.key()];for(const auto &word:i.value()){if(words.size()>=100000)break;words.insert(word);}}
+        if(!result.error.isEmpty())combined.error+=root+": "+result.error+'\n';
+    }
+    combined.canceled=cancel->load();return combined;
 }

@@ -101,9 +101,17 @@ void Window::startLanguageServer(bool interactive) {
         QStringList args = QProcess::splitCommand(configured.isEmpty() ? defaultCommand : configured);
         if (args.isEmpty()) { if (interactive) problem(tr("Configure an executable and arguments for this language first.")); return; }
         auto program = args.takeFirst();
-        if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
+        const auto wsl=QSettings().value("wsl/"+rootKey).toMap();
 #ifdef Q_OS_WIN
-        if (program.isEmpty()) {
+        const bool inWsl=wsl.value("enabled").toBool();
+#else
+        const bool inWsl=false;
+#endif
+        const auto linuxRoot=inWsl?wsl.value("linuxRoot").toString():QString();
+        if(inWsl){QStringList prefix;const auto distro=wsl.value("distribution").toString();if(!distro.isEmpty())prefix<<"--distribution"<<distro;prefix<<"--cd"<<linuxRoot<<"--exec"<<program;args=prefix+args;program=QStandardPaths::findExecutable("wsl.exe");}
+        else if (!QFileInfo(program).isAbsolute()) program = QStandardPaths::findExecutable(program, languageServerPaths());
+#ifdef Q_OS_WIN
+        if (program.isEmpty() && !inWsl) {
             const auto token = QProcess::splitCommand(configured.isEmpty() ? defaultCommand : configured).value(0);
             for (const auto &folder : languageServerPaths()) {
                 for (const auto &extension : {"", ".exe", ".cmd", ".bat"}) {
@@ -129,24 +137,17 @@ void Window::startLanguageServer(bool interactive) {
         const auto root = serverRoot(doc);
         if (key == "clangd" && QFileInfo(QDir(root).filePath("build/compile_commands.json")).isFile()
             && !QFileInfo(QDir(root).filePath("compile_commands.json")).isFile())
-            args.append("--compile-commands-dir=" + QDir(root).filePath("build"));
+            args.append("--compile-commands-dir=" + (inWsl?linuxRoot+"/build":QDir(root).filePath("build")));
         statusBar()->showMessage(tr("Starting %1").arg(QDir::toNativeSeparators(program)), 8000);
         if (key == "clangd" && !args.contains("--background-index") && !args.contains("--background-index=false"))
             args.append("--background-index");
         outlineKind = key;
         outline.select(key, root);
-        outline.start(program, args, root);
+        outline.start(program, args, root, linuxRoot);
         refreshOutline();
     }
 
-QString Window::serverRoot(const Document *doc) const {
-    if (!doc) return {};
-    if (!activeRoot.isEmpty()) {
-        const auto relative = QDir(activeRoot).relativeFilePath(doc->path);
-        if (!QDir::isAbsolutePath(relative) && relative != ".." && !relative.startsWith("../")) return activeRoot;
-    }
-    return QFileInfo(doc->path).absolutePath();
-}
+QString Window::serverRoot(const Document *doc) const { return doc ? rootForFile(doc->path) : QString(); }
 
 void Window::configureServer() {
     const auto presets = languageServerPresets();
@@ -282,7 +283,8 @@ void Window::addSymbols(const QJsonArray &values, QTreeWidgetItem *parent, int d
 
 void Window::showDiagnostics(const QJsonArray &entries) {
         problems.clear();
-        for (const auto &entry : entries) {
+        auto combined = entries; for (const auto &entry : taskDiagnostics) combined.append(entry);
+        for (const auto &entry : combined) {
             const auto issue = entry.toObject();
             const auto start = issue.value("range").toObject().value("start").toObject();
             const int line = start.value("line").toInt(-1);
@@ -294,6 +296,7 @@ void Window::showDiagnostics(const QJsonArray &entries) {
             auto *item = new QTreeWidgetItem(&problems, QStringList{kind, QString::number(line + 1), message});
             item->setData(0, Qt::UserRole, line);
             item->setData(0, Qt::UserRole + 1, start.value("character").toInt());
+            item->setData(0, Qt::UserRole + 2, issue.value("uri").toString());
             item->setToolTip(2, message);
         }
     }

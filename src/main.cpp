@@ -5,6 +5,7 @@
 int runMockLanguageServer(const QString &name);
 int runMockExtension(bool malformed);
 int runMockTask();
+int runMockDebugAdapter();
 
 int runSmokeTests(QApplication &app, Window &window);
 
@@ -20,6 +21,7 @@ int main(int argc, char **argv) {
     const int extension = app.arguments().indexOf("--mock-extension");
     if (extension >= 0) return runMockExtension(app.arguments().value(extension + 1) == "bad");
     if (app.arguments().contains("--mock-task")) return runMockTask();
+    if (app.arguments().contains("--mock-dap")) return runMockDebugAdapter();
     loadSyntaxDefinitions();
     Window window;
     if (app.arguments().contains(QStringLiteral("--smoke"))) return runSmokeTests(app, window);

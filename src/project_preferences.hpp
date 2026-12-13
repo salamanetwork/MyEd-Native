@@ -57,6 +57,7 @@ inline QProcessEnvironment environment(const QString &root) {
     auto result = QProcessEnvironment::systemEnvironment();
     if (root.isEmpty()) return result;
     const auto local = QSettings().value(key(root)).toMap();
+    const auto wsl=QSettings().value("wsl/"+QString::fromUtf8(root.toUtf8().toHex())).toMap();if(wsl.value("enabled").toBool()){result.insert("MYED_WSL_ROOT",wsl.value("linuxRoot").toString());result.insert("MYED_WSL_DISTRO",wsl.value("distribution").toString());}
     const auto values = local.value("environment").toMap();
     for (auto i = values.cbegin(); i != values.cend(); ++i) result.insert(i.key(), i.value().toString());
     const auto venv = virtualEnvironment(root);

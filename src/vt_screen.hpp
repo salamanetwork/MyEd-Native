@@ -1,5 +1,14 @@
 #pragma once
+#ifdef small
+#pragma push_macro("small")
+#undef small
+#define MYED_POP_SMALL
+#endif
 #include <vterm.h>
+#ifdef MYED_POP_SMALL
+#pragma pop_macro("small")
+#undef MYED_POP_SMALL
+#endif
 #include <QTextCharFormat>
 #include <QColor>
 #include <QString>
@@ -33,7 +42,7 @@ public:
     void feed(const QByteArray &bytes) { vterm_input_write(terminal, bytes.constData(), bytes.size()); vterm_screen_flush_damage(screen); vterm_state_get_cursorpos(state, &cursor); dirty = true; }
     void resize(int rows, int columns) { rows = qBound(2, rows, 200); columns = qBound(10, columns, 400); if (rows == rowCount && columns == columnCount) return; rowCount = rows; columnCount = columns; vterm_set_size(terminal, rows, columns); vterm_screen_flush_damage(screen); dirty = true; }
     void setColors(const QColor &fg, const QColor &bg) { VTermColor f, b; vterm_color_rgb(&f, fg.red(), fg.green(), fg.blue()); vterm_color_rgb(&b, bg.red(), bg.green(), bg.blue()); vterm_screen_set_default_colors(screen, &f, &b); dirty = true; }
-    void setLimits(int lines, qint64 bytes) { historyLimit = qBound(0, lines, 100000); memoryLimit = qBound<qint64>(1024 * 1024, bytes, 256 * 1024 * 1024); trim(); }
+    void setLimits(int lines, qint64 bytes) { historyLimit = qBound(0, lines, 100000); memoryLimit = qBound(qint64(1024 * 1024), bytes, qint64(256 * 1024 * 1024)); trim(); }
     void clearHistory() { history.clear(); historyBytes = 0; dirty = true; }
     void clearScreen(bool keepHistory) { if (!keepHistory) clearHistory(); feed("\x1b[2J\x1b[H"); }
     void key(VTermKey key, VTermModifier modifiers) { vterm_keyboard_key(terminal, key, modifiers); }

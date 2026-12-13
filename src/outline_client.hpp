@@ -21,6 +21,7 @@
 #include <QProcessEnvironment>
 #include <QElapsedTimer>
 #include <QPointer>
+#include "uri_mapping.hpp"
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -79,7 +80,7 @@ public:
                     {"resolveSupport", QJsonObject{{"properties", QJsonArray{"edit", "command"}}}}
                 }}, {"inlayHint", QJsonObject{}}
             };
-            send("initialize", {{"processId", qint64(QCoreApplication::applicationPid())},
+            send("initialize", {{"processId", mappingRemote.isEmpty()?QJsonValue(qint64(QCoreApplication::applicationPid())):QJsonValue(QJsonValue::Null)},
                 {"rootUri", QUrl::fromLocalFile(root).toString()},
                 {"workspaceFolders", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()}, {"name", QFileInfo(root).fileName()}}}},
                 {"capabilities", QJsonObject{
@@ -187,6 +188,7 @@ public:
     bool matchesVersion(const QString &uri, int version) const { return openVersions.contains(uri) && openVersions.value(uri) == version; }
     bool supports(const QString &capability) const { const auto v = capabilities.value(capability); return v.isObject() || v.toBool(); }
     const QJsonObject &serverCapabilities() const { return capabilities; }
+    void setPathMapping(const QString &local,const QString &remote){mappingLocal=local;mappingRemote=remote;}
     QString profileKey;
     QString lastState = "Not started";
     QString progressText;
@@ -317,6 +319,7 @@ private:
     QProcess process;
     QTimer debounce, initializeTimeout, requestWatchdog;
     QElapsedTimer initializeClock;
+    QString mappingLocal,mappingRemote;
     QString lastProgram; QStringList lastArguments;
     int restartAttempts = 0, restartGeneration = 0;
     QJsonObject capabilities;
@@ -349,7 +352,7 @@ private:
         write(message);
     }
     void write(const QJsonObject &message) {
-        const auto packet = QJsonDocument(message).toJson(QJsonDocument::Compact);
+        const auto packet = QJsonDocument(UriMapping::translate(message,mappingLocal,mappingRemote).toObject()).toJson(QJsonDocument::Compact);
         process.write("Content-Length: " + QByteArray::number(packet.size()) + "\r\n\r\n" + packet);
     }
     int syncedRevision = -1;
@@ -401,7 +404,7 @@ private:
             if (size < 0 || size > 16 * 1024 * 1024) { process.kill(); readBuffer.clear(); return; }
             const auto start = delimiter + 4;
             if (readBuffer.size() - start < size) return;
-            const auto result = QJsonDocument::fromJson(readBuffer.mid(start, size)).object();
+            const auto result = UriMapping::translate(QJsonDocument::fromJson(readBuffer.mid(start, size)).object(),mappingRemote,mappingLocal).toObject();
             readBuffer.remove(0, start + size);
             receive(result);
         }

@@ -90,6 +90,7 @@ void Window::applyAppearance() {
             auto *editor = static_cast<Document *>(tabs.widget(tab))->source;
             editor->applyFont(codeFont());
             editor->refreshSyntax();
+            applyProjectEditorSettings(static_cast<Document *>(tabs.widget(tab)));
             static_cast<Document *>(tabs.widget(tab))->syncViewFonts();
         }
     }

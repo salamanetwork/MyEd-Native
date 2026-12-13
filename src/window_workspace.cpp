@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "dap_client.hpp"
 #include <QCryptographicHash>
 #include <chrono>
 
@@ -9,6 +10,7 @@
 #include <QRegularExpression>
 #include <QCloseEvent>
 #include <QSignalBlocker>
+#include <QFileSystemWatcher>
 #include <QSettings>
 #include <QDir>
 #include <QFile>
@@ -52,6 +54,7 @@ void Window::restoreSession(bool manual) {
         }
         const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
         if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
+        if(workspaceRoots.isEmpty()){workspaceRoots=settings.value("workspace/roots").toStringList();if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}}
         updateContext();
         const auto sessionKey = QStringLiteral("editorSessions/%1")
             .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
@@ -61,7 +64,7 @@ void Window::restoreSession(bool manual) {
         };
         QVariantMap editorState;
         for (const auto &key : {QStringLiteral("files"), QStringLiteral("editorSplits"), QStringLiteral("editorPositions"),
-                                QStringLiteral("pinnedTabs"), QStringLiteral("tabGroups"), QStringLiteral("pinnedSplitFile"), QStringLiteral("activeTab")})
+                                QStringLiteral("editorViews"), QStringLiteral("pinnedTabs"), QStringLiteral("tabGroups"), QStringLiteral("pinnedSplitFile"), QStringLiteral("activeTab")})
             editorState.insert(key, editorSetting(key));
         restoreEditors(editorState);
         if (!manual) recoverDocuments();
@@ -91,6 +94,7 @@ void Window::restoreEditors(const QVariantMap &state) {
                 doc->source->setTextCursor(caret);
             }
         }
+        const auto views=state.value("editorViews").toMap();for(auto *doc:documents)if(views.contains(doc->path)){QSettings().setValue("editor/views/"+QString::fromUtf8(doc->path.toUtf8().toHex()),views.value(doc->path));restoreEditorState(doc);}
         for (auto *doc : documents) {
             const auto state = splits.value(doc->path).toMap();
             const auto peerFile = state.value("peerFile").toString();
@@ -155,6 +159,7 @@ void Window::closeFolder() {
 void Window::closeWorkspace() {
         if (workspace.isEmpty()) return;
         workspace.clear();
+        workspaceRoots.clear(); if(rootList)rootList->clear();
         setProjects({});
     }
 
@@ -206,6 +211,8 @@ bool Window::loadWorkspace(const QString &path, bool report) {
             }
             next.append(project);
         }
+        workspaceRoots.clear(); for(const auto &folder:data.value("folders").toArray()){const auto root=QFileInfo(anchor.absoluteFilePath(folder.toString())).canonicalFilePath();if(QFileInfo(root).isDir()&&!workspaceRoots.contains(root))workspaceRoots.append(root);}
+        if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}
         workspace = path;
         setProjects(next, 0);
         return true;
@@ -215,7 +222,7 @@ QVariantMap Window::captureEditors() const {
         QStringList savedPaths, pinnedTabs;
         QVariantMap splits;
         QVariantMap positions;
-        QVariantMap groups;
+        QVariantMap groups, views;
         int selected = 0;
         for (int i = 0; i < tabs.count(); ++i) {
             const auto *doc = static_cast<Document *>(tabs.widget(i));
@@ -223,13 +230,14 @@ QVariantMap Window::captureEditors() const {
             if (i == tabs.currentIndex()) selected = savedPaths.size();
             savedPaths.append(doc->path);
             if (doc->property("myedPinnedTab").toBool()) pinnedTabs.append(doc->path);
-            positions.insert(doc->path, doc->source->textCursor().position());
+            const auto caret=doc->source->textCursor();positions.insert(doc->path,caret.position());
+            views.insert(doc->path,QVariantMap{{"position",caret.position()},{"anchor",caret.anchor()},{"vertical",doc->source->verticalScrollBar()->value()},{"horizontal",doc->source->horizontalScrollBar()->value()}});
             groups.insert(doc->path, QVariantMap{{"name", doc->property("tabGroup")}, {"color", doc->property("tabGroupColor")}});
             const auto split = doc->codeSplitState();
             if (!split.isEmpty()) splits.insert(doc->path, split);
         }
         return {{"files", savedPaths}, {"editorSplits", splits}, {"editorPositions", positions},
-            {"tabGroups", groups}, {"pinnedTabs", pinnedTabs}, {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()},
+            {"editorViews",views}, {"tabGroups", groups}, {"pinnedTabs", pinnedTabs}, {"pinnedSplitFile", pinnedSplit ? pinnedSplit->path : QString()},
             {"activeTab", selected}};
 }
 
@@ -260,7 +268,9 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue(sessionKey, editors);
             settings.setValue("projects", projectPaths);
             settings.setValue("activeProjectRow", projectsView.currentRow());
+            settings.setValue("workspace/roots",workspaceRoots);
         }
+        if (debugger) debugger->disconnectSession(!debugAttached);
         console.stop();
         stopExtensions();
         outline.stopAll();
@@ -270,13 +280,13 @@ void Window::closeEvent(QCloseEvent *event) {
 
 void Window::indexWorkspace() {
     const auto *doc = current();
-    const auto root = !activeRoot.isEmpty() ? activeRoot
-        : doc && !doc->path.isEmpty() ? QFileInfo(doc->path).absolutePath() : QString();
+    QStringList roots=workspaceRoots;for(const auto &project:projects)if(!roots.contains(project.root))roots.append(project.root);if(!activeRoot.isEmpty()&&!roots.contains(activeRoot))roots.prepend(activeRoot);if(roots.isEmpty()&&doc&&!doc->path.isEmpty())roots.append(QFileInfo(doc->path).absolutePath());
+    if(!QSettings().value("index/allWorkspaceRoots",true).toBool()&&!roots.isEmpty())roots={activeRoot.isEmpty()?roots.first():activeRoot};roots.removeDuplicates();roots.removeAll(QString());
+    const auto root=roots.join('\n');
     if (root == indexRoot) return;
     indexRoot = root;
     if (indexCancel) indexCancel->store(true);
-    runningIndexRoot.clear();
-    projectSymbols.clear();
+    if(root!=runningIndexRoot)projectSymbols.clear();
     indexTimer.start(120);
     scanWorkspace();
 }
@@ -293,18 +303,21 @@ void Window::scanWorkspace() {
             statusBar()->showMessage(tr("Indexing project in background · %1 files").arg(indexProgress->load()));
             return;
         }
+        bool retryCanceled=false;
         try {
-            auto result = indexJob.get();
+            auto result = indexJob.get();retryCanceled=result.canceled;
             if (!result.canceled && runningIndexRoot == indexRoot) {
                 projectSymbols = std::move(result.words);
+                if(!projectWatcher){projectWatcher=new QFileSystemWatcher(this);indexWatchDebounce.setSingleShot(true);indexWatchDebounce.setInterval(800);connect(projectWatcher,&QFileSystemWatcher::directoryChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});connect(projectWatcher,&QFileSystemWatcher::fileChanged,this,[this](const QString &){if(QSettings().value("index/watchEnabled",true).toBool())indexWatchDebounce.start();});indexSafetyPoll.setInterval(60000);connect(&indexSafetyPoll,&QTimer::timeout,this,[this]{if(!QSettings().value("index/watchEnabled",true).toBool()||(indexJob.valid()&&indexJob.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready))return;indexRoot.clear();indexWorkspace();});connect(&indexWatchDebounce,&QTimer::timeout,this,[this]{indexRoot.clear();indexWorkspace();});}
+                const auto watched=projectWatcher->directories()+projectWatcher->files();if(!watched.isEmpty())projectWatcher->removePaths(watched);QStringList directories=result.directories.values();directories=directories.mid(0,4096);if(!directories.isEmpty())projectWatcher->addPaths(directories);const auto files=result.watchedFiles.mid(0,4096);if(!files.isEmpty())projectWatcher->addPaths(files);if(result.watchedFiles.size()>4096||result.directories.size()>4096)indexSafetyPoll.start();else indexSafetyPoll.stop();
                 statusBar()->showMessage(result.error.isEmpty()
-                    ? tr("Project indexed · %1 files").arg(result.files)
+                    ? tr("Project indexed · %1 files · %2 unchanged files reused").arg(result.files).arg(result.reused)
                     : tr("Project indexed; cache could not be saved: %1").arg(result.error), 5000);
             }
         } catch (const std::exception &error) {
             statusBar()->showMessage(tr("Indexing failed: %1").arg(QString::fromUtf8(error.what())), 5000);
         }
-        if (runningIndexRoot == indexRoot) { indexTimer.stop(); return; }
+        if (runningIndexRoot == indexRoot && !retryCanceled) { indexTimer.stop(); return; }
     }
     if (indexRoot.isEmpty() || QDir(indexRoot).isRoot() || QDir(indexRoot) == QDir::home()) {
         indexTimer.stop();
@@ -319,11 +332,11 @@ void Window::scanWorkspace() {
         for (const auto &ext : definition.extensions) languages.insert(ext, definition.name);
     const auto excluded = sharedProjectExclusions();
     const auto digest = QCryptographicHash::hash(indexRoot.toUtf8(), QCryptographicHash::Sha256).toHex();
-    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/project-index/" + digest + ".json";
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/project-index";
     runningIndexRoot = indexRoot;
     indexCancel = std::make_shared<std::atomic_bool>(false);
     indexProgress = std::make_shared<std::atomic_int>(0);
-    indexJob = std::async(std::launch::async, buildProjectIndex, indexRoot, cache, languages, excluded, QSettings().value("project/respectGitignore", true).toBool(),
+    indexJob = std::async(std::launch::async, buildWorkspaceIndex, indexRoot, cache, languages, excluded, QSettings().value("project/respectGitignore", true).toBool(),
         QSettings().value("project/revealExcluded", false).toBool(), indexCancel, indexProgress);
 }
 
@@ -372,6 +385,7 @@ void Window::saveWorkspace(bool create) {
         for (const auto &project : projects) paths.append(anchor.relativeFilePath(project.file));
         data.insert("schemaVersion", 1);
         data.insert("projects", paths);
+        QJsonArray folders;for(const auto &root:workspaceRoots)folders.append(anchor.relativeFilePath(root));data.insert("folders",folders);
         if (!data.contains("name")) data.insert("name", QFileInfo(path).completeBaseName());
         if (writeDefinition(path, data)) {
             workspace = path;
@@ -434,7 +448,7 @@ void Window::updateContext() {
         if (closeFolderAction) closeFolderAction->setEnabled(!standaloneFolder.isEmpty());
         if (closeWorkspaceAction) closeWorkspaceAction->setEnabled(!workspace.isEmpty());
         if (closeProjectAction) closeProjectAction->setEnabled(row >= 0);
-        activeRoot = !standaloneFolder.isEmpty() ? standaloneFolder : row >= 0 ? projects[row].root : QString{};
+        activeRoot = !standaloneFolder.isEmpty() ? standaloneFolder : row >= 0 ? projects[row].root : workspaceRoots.value(0);
         if (activeRoot.isEmpty()) {
             tree.setRootIndex({});
             tree.setEnabled(false);
@@ -467,7 +481,7 @@ void Window::checkpoint(Document *doc) {
     if (!doc->isDirty()) { if (!doc->recoveryPath.isEmpty()) QFile::remove(doc->recoveryPath); doc->setProperty("checkpointHash", QVariant()); return; }
     if (!QSettings().value("recovery/enabled", true).toBool()) return;
     const auto text = doc->source->toPlainText();
-    const auto hash = QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256);
+    const auto hash = QCryptographicHash::hash(text.toUtf8()+doc->encodingName.toUtf8()+doc->lineEnding+(doc->utf8Bom?"bom":""), QCryptographicHash::Sha256);
     if (doc->property("checkpointHash").toByteArray() == hash) return;
     if (text.size() > 2 * 1024 * 1024) return;
     const auto folder = recoveryFolder();
