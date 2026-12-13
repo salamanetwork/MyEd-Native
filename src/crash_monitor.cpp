@@ -2,6 +2,7 @@
 #include "stability.hpp"
 #include "version.hpp"
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QUuid>
 #ifdef Q_OS_WIN
@@ -72,10 +73,28 @@ int crashWatch(const QStringList &args) {
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         MINIDUMP_EXCEPTION_INFORMATION exception{
             data->threadId, reinterpret_cast<EXCEPTION_POINTERS *>(data->pointers), TRUE};
-        const bool written =
-            file != INVALID_HANDLE_VALUE &&
-            MiniDumpWriteDump(parent, args[0].toULong(), file, MiniDumpNormal, &exception, nullptr, nullptr);
-        const auto failure = written ? ERROR_SUCCESS : GetLastError();
+        bool written = false;
+        DWORD failure = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        QElapsedTimer retryClock;
+        retryClock.start();
+        // DbgHelp can transiently fail with HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY).
+        // Retry only that failure, retain exception context, and reset partial output.
+        // Microsoft dotnet/diagnostics uses the same error-specific retry strategy.
+        for (int attempt = 0; file != INVALID_HANDLE_VALUE && attempt < 8; ++attempt) {
+            LARGE_INTEGER start{};
+            if (!SetFilePointerEx(file, start, nullptr, FILE_BEGIN) || !SetEndOfFile(file)) {
+                failure = GetLastError();
+                break;
+            }
+            written = MiniDumpWriteDump(parent, args[0].toULong(), file, MiniDumpNormal, &exception, nullptr,
+                                        nullptr);
+            if (written)
+                break;
+            failure = GetLastError();
+            if ((failure != ERROR_PARTIAL_COPY && failure != DWORD(HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY))) ||
+                retryClock.elapsed() >= 3500)
+                break;
+        }
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
         if (!written) {

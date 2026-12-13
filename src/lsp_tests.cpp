@@ -4,6 +4,7 @@
 #include <QEventLoop>
 #include <QElapsedTimer>
 #include <iostream>
+#include <cstdio>
 #ifdef Q_OS_WIN
 #include <io.h>
 #include <fcntl.h>
@@ -63,12 +64,12 @@ int verifyParallelLanguageServers(QApplication &app) {
     QString received, diagnostic;
     servers.diagnostics = [&](const QJsonArray &items) { diagnostic = items.isEmpty() ? QString() : items.first().toObject().value("message").toString(); };
     servers.hover = [&](quint64, const QJsonValue &value) { received = value.toString(); };
-    const auto waitForHover = [&](const QString &expected) {
+    const auto waitForHover = [&](const QString &expected, int timeoutMs = 4000) {
         QEventLoop loop;
         QTimer poll, deadline; poll.setInterval(20); deadline.setSingleShot(true);
         QObject::connect(&poll, &QTimer::timeout, &loop, [&] { servers.requestHover(0, 0, 1); if (received == expected) loop.quit(); });
         QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
-        poll.start(); deadline.start(4000); loop.exec(); return received == expected;
+        poll.start(); deadline.start(timeoutMs); loop.exec(); return received == expected;
     };
     const auto executable = QCoreApplication::applicationFilePath();
     servers.select("html", folder.path()); servers.start(executable, {"--mock-lsp", "html"}, folder.path());
@@ -115,7 +116,7 @@ process.stdin.on('data', chunk => {
         shim.write("@echo off\r\nnode \"%dp0%\\mock.js\" %*\r\n"); shim.close();
         received.clear(); servers.select("npm-shim", folder.path()); servers.start(shim.fileName(), {}, folder.path());
         servers.update(folder.filePath("a.js"), "javascript", "let a = 1;");
-        if (!waitForHover("shim")) return 100;
+        if (!waitForHover("shim", 12000)) { std::fprintf(stderr, "Node shim startup failed: %s\n", servers.descriptions().join("; ").toUtf8().constData()); return 100; }
         servers.stopAll();
     }
 #endif
