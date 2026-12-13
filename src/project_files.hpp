@@ -61,8 +61,9 @@ inline QStringList collectProjectFiles(const QString &root, const QStringList &e
         if(canonical.isEmpty()||visited.contains(canonical))continue;visited.insert(canonical);
         for (const auto &info : folder.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | (followSymlinks ? QDir::Filters() : QDir::NoSymLinks) | QDir::Readable | QDir::Hidden)) {
             if (cancel->load()) break;
-            const auto resolved=QDir(root).relativeFilePath(info.canonicalFilePath());
-            if(info.isSymLink()&&(resolved.startsWith("../")||QDir::isAbsolutePath(resolved)))continue;
+            if(!followSymlinks && info.isJunction())continue;
+            const auto resolved=QDir(QFileInfo(root).canonicalFilePath()).relativeFilePath(info.canonicalFilePath());
+            if(resolved==".."||resolved.startsWith("../")||QDir::isAbsolutePath(resolved))continue;
             const auto relative = QDir(root).relativeFilePath(info.absoluteFilePath());
             if (!projectPathAllowed(relative, reveal ? QStringList{} : excluded)) continue;
             if (info.isDir()) pending.append(info.absoluteFilePath()); else include(relative);

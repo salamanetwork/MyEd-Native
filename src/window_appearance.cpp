@@ -61,7 +61,7 @@ void Window::applyAppearance() {
             for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText, QPalette::PlaceholderText}) palette.setColor(role, text);
             palette.setColor(QPalette::Highlight, text); palette.setColor(QPalette::HighlightedText, base);
         }
-        if(settings.value("ui/customPalette",false).toBool()){
+        if(settings.value("ui/customPalette",false).toBool() && !settings.value("preferences/highContrast",false).toBool()){
             palette.setColor(QPalette::Window,settings.value("ui/windowColor",palette.color(QPalette::Window)).value<QColor>());
             palette.setColor(QPalette::Base,settings.value("ui/baseColor",palette.color(QPalette::Base)).value<QColor>());
             palette.setColor(QPalette::Button,settings.value("ui/buttonColor",palette.color(QPalette::Button)).value<QColor>());
