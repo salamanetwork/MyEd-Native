@@ -76,3 +76,10 @@ New checks cover Markdown headings/tables/embedded export, PDF creation, line ge
 project configuration, stdin/environment/task logs and extension handshakes/edit/error handling.
 Real printer output, platform font coverage, preview interaction and third-party extensions
 still require interactive acceptance.
+
+## Current work: 0.5.0, batch 101–150
+First implementation includes lexical scope/folding/navigation, capability-gated LSP
+insight and refactoring, process telemetry and controls, formatting previews and a
+background multiline search/replacement tool. Scope, operational limits and
+server-dependent behavior are recorded in docs/BATCH_101_150_AR.md.
+Compilation and automated validation are pending. Interactive acceptance is required.

@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QDateTime>
 #include <QXmlStreamReader>
+#include <QCryptographicHash>
 
 class Document : public QSplitter {
 public:
@@ -60,7 +61,12 @@ public:
             if (!preview->isHidden()) previewRefresh.start();
         });
     }
-    ~Document() override { QObject::disconnect(qApp, nullptr, this, nullptr); }
+    ~Document() override {
+        if (!path.isEmpty() && QSettings().value("insight/rememberFolds", true).toBool())
+            QSettings().setValue("editor/folds/" + QString::fromUtf8(path.toUtf8().toHex()), QVariantMap{
+                {"hash", QCryptographicHash::hash(source->toPlainText().toUtf8(), QCryptographicHash::Sha256)}, {"lines", source->foldedState()}});
+        QObject::disconnect(qApp, nullptr, this, nullptr);
+    }
     static QString detect(const QString &path) {
         if (QFileInfo(path).fileName().compare("CMakeLists.txt", Qt::CaseInsensitive) == 0) return "CMake";
         const auto ext = QFileInfo(path).suffix().toLower();

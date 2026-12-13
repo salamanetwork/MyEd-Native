@@ -55,6 +55,10 @@ QString Window::languageId(const Document *doc) {
     }
 
 QString Window::serverKey(const Document *doc) {
+        const auto mapped = QSettings().value("lsp/extensions/" + QFileInfo(doc->path).suffix().toLower()).toString();
+        if (!mapped.isEmpty()) return mapped;
+        const auto languageProfile = QSettings().value("lsp/languages/" + doc->language).toString();
+        if (!languageProfile.isEmpty()) return languageProfile;
         const auto plugin = syntaxDefinitions().constFind(doc->language);
         if (plugin != syntaxDefinitions().cend()) return "syntax-" + plugin->id;
         const auto preset = languageServerPresets().value(doc->language);
@@ -85,7 +89,9 @@ void Window::startLanguageServer(bool interactive) {
         const auto now = QDateTime::currentMSecsSinceEpoch();
         if (!interactive && now - lastLookup.value(lookupKey) < 10000) return;
         lastLookup.insert(lookupKey, now);
-        const auto configured = QSettings().value("lsp/" + key).toString().trimmed();
+        const auto rootKey = QString::fromUtf8(serverRoot(doc).toUtf8().toHex());
+        const auto configured = QSettings().value("lsp/projects/" + rootKey + "/" + key,
+            QSettings().value("lsp/" + key)).toString().trimmed();
         if (configured.isEmpty() && key.startsWith("syntax-")) {
             if (interactive) statusBar()->showMessage(tr("Configure a language server command for this syntax first."), 6000);
             return;
@@ -323,6 +329,7 @@ void Window::displayDefinition(const QJsonValue &result) {
             const auto start = target.value(link ? "targetSelectionRange" : "range").toObject().value("start").toObject();
             const bool cppHeader = current() && current()->language == "C/C++" &&
                 QFileInfo(uri.toLocalFile()).suffix().isEmpty();
+            recordNavigation();
             openFile(uri.toLocalFile());
             if (cppHeader && current() && current()->path == QFileInfo(uri.toLocalFile()).canonicalFilePath())
                 selectSyntax("C/C++");
@@ -340,6 +347,7 @@ void Window::navigateSymbol(QTreeWidgetItem *item) {
         if (uri.isLocalFile()) {
             const auto path = QFileInfo(uri.toLocalFile()).canonicalFilePath();
             if (path.isEmpty()) return;
+            recordNavigation();
             openFile(path);
             if (!current() || current()->path != path) return;
         }
@@ -355,7 +363,10 @@ void Window::navigatePosition(int line, int column) {
         const auto offset = qBound(0, column, block.length() - 1);
         cursor.setPosition(block.position() + offset);
         if (doc->source->isHidden()) setMode(true, false);
+        recordNavigation();
+        doc->source->revealLine(line);
         doc->source->setTextCursor(cursor);
+        recordNavigation();
         doc->source->centerCursor();
         doc->source->setFocus();
     }
@@ -417,7 +428,13 @@ void Window::previewRename(const QJsonObject &response) {
     auto changes = result.value("changes").toObject();
     for (const auto &entry : result.value("documentChanges").toArray()) {
         const auto change = entry.toObject();
-        const auto uri = change.value("textDocument").toObject().value("uri").toString();
+        const auto descriptor = change.value("textDocument").toObject();
+        const auto uri = descriptor.value("uri").toString();
+        if (descriptor.contains("version") && !descriptor.value("version").isNull()) {
+            if (!outline.activeClient() || !outline.activeClient()->matchesVersion(uri, descriptor.value("version").toInt(-1))) {
+                problem(tr("The server edit refers to a stale or unknown document version.")); return;
+            }
+        }
         if (uri.isEmpty() || changes.contains(uri)) {
             problem(tr("This rename includes unsupported file operations."));
             return;
@@ -501,7 +518,7 @@ void Window::previewRename(const QJsonObject &response) {
     }
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Preview Rename"));
+    dialog.setWindowTitle(tr("Preview Workspace Edits"));
     dialog.resize(800, 480);
     auto *layout = new QVBoxLayout(&dialog);
     auto *summary = new QPlainTextEdit(preview.join("\n\n"), &dialog);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.4.0 LANGUAGES CXX)
+project(MyEdNative VERSION 0.5.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets PrintSupport)
@@ -9,6 +9,9 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" "#define MyEdVersion \"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/window_insight.cpp
+  src/window_advanced_search.cpp
+  src/insight_tests.cpp
   src/lsp_tests.cpp
   src/smoke_tests.cpp
   src/window_extensions.cpp
@@ -48,7 +51,7 @@ foreach(font_file FiraCode-Medium.ttf FiraCode-LICENSE.txt)
     install(FILES "src/${font_file}" DESTINATION bin/fonts)
   endif()
 endforeach()
-install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md DESTINATION share/MyEd/docs)
+install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md DESTINATION share/MyEd/docs)
 install(TARGETS MyEd RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${deployment})

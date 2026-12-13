@@ -110,3 +110,55 @@ an interactive verification claim. FEATURE_STATUS.md records limitations and val
 98. Task history/duration/exit status
 99. Documented extension command/panel API
 100. Isolated extension processes and logs
+
+## 101–150: 0.5.0 implementation; validation pending
+101. Breadcrumbs
+102. Peek definition
+103. Peek references
+104. Navigation history
+105. Incoming calls
+106. Outgoing calls
+107. Type hierarchy
+108. Declaration and implementation navigation
+109. Cross-project workspace symbols
+110. Current scope highlight
+111. Sticky scope header
+112. Fold by nesting level
+113. Fold comments
+114. Fold other blocks
+115. Persist folds
+116. Diagnostic navigation
+117. Server type/value hints
+118. Server parameter hints
+119. Scope nesting depth
+120. Matching bracket navigation/selection
+121. Server dashboard
+122. Response latency
+123. Independent restart
+124. Bounded optional crash restart
+125. Server configuration check
+126. Extension/profile associations
+127. Project-specific server commands
+128. Previewed diagnostic report export
+129. Server progress/cancellation
+130. Previewed workspace rename edits
+131. Server extract function actions
+132. Server extract variable/constant actions
+133. Code action menu and line indicator
+134. Server fix-all action
+135. Organize imports
+136. Missing import quick fixes
+137. Changed-region formatting
+138. Project/language formatter selection
+139. Formatting previews
+140. Independent LSP feature controls
+141. Multiline project search
+142. Multi-file replacement preview
+143. Checked replacement selection
+144. Named saved searches
+145. Search history and clear
+146. Open-editor scope
+147. Dirty/Git-modified scope
+148. Current lexical block scope
+149. Optional lexical non-code exclusion
+150. Language/extension result filtering

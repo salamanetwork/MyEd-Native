@@ -170,6 +170,14 @@ void Window::addDocument(const QString &path, const QString &text) {
         connect(doc->source, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateEditorStatus(); });
         connect(doc->source, &QPlainTextEdit::selectionChanged, this, [this] { updateEditorStatus(); });
         label(doc);
+        const auto foldKey = "editor/folds/" + QString::fromUtf8(doc->path.toUtf8().toHex());
+        const auto foldState = QSettings().value(foldKey).toMap();
+        if (!doc->path.isEmpty() && QSettings().value("insight/rememberFolds", true).toBool() &&
+            foldState.value("hash").toByteArray() == QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256))
+            doc->source->restoreFoldedState(foldState.value("lines").toList());
+        connect(doc->source, &QPlainTextEdit::cursorPositionChanged, this, [this] { updateInsight(); });
+        connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] { doc->source->setInlayLabels({}); hintFingerprint.clear(); });
+        updateInsight();
         doc->source->setFocus();
         applyTabGroup(activeTabGroup);
     }

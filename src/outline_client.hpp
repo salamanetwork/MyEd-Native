@@ -19,6 +19,7 @@
 #include <QStandardPaths>
 #include <functional>
 #include <QProcessEnvironment>
+#include <QElapsedTimer>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -69,24 +70,51 @@ public:
             serverError = (serverError + bytes).right(2048);
         });
         connect(&process, &QProcess::started, this, [this] {
+            initializeClock.start(); initializeTimeout.start(15000);
+            const QJsonObject textCapabilities{
+                {"documentSymbol", QJsonObject{{"hierarchicalDocumentSymbolSupport", true}}},
+                {"codeAction", QJsonObject{
+                    {"codeActionLiteralSupport", QJsonObject{{"codeActionKind", QJsonObject{{"valueSet", QJsonArray{"quickfix", "refactor.extract", "source.organizeImports", "source.fixAll"}}}}}},
+                    {"resolveSupport", QJsonObject{{"properties", QJsonArray{"edit", "command"}}}}
+                }}, {"inlayHint", QJsonObject{}}
+            };
             send("initialize", {{"processId", qint64(QCoreApplication::applicationPid())},
                 {"rootUri", QUrl::fromLocalFile(root).toString()},
-                {"workspaceFolders", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},
-                    {"name", QFileInfo(root).fileName()}}}},
-                {"capabilities", QJsonObject{{"general", QJsonObject{{"positionEncodings", QJsonArray{"utf-16"}}}},
-                    {"textDocument", QJsonObject{{"documentSymbol", QJsonObject{{"hierarchicalDocumentSymbolSupport", true}}}}}}}}, 1);
+                {"workspaceFolders", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()}, {"name", QFileInfo(root).fileName()}}}},
+                {"capabilities", QJsonObject{
+                    {"general", QJsonObject{{"positionEncodings", QJsonArray{"utf-16"}}}},
+                    {"window", QJsonObject{{"workDoneProgress", true}}},
+                    {"workspace", QJsonObject{{"workspaceEdit", QJsonObject{{"documentChanges", true}}}}},
+                    {"textDocument", textCapabilities}
+                }}}, 1);
         });
         connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             log("process error", process.errorString());
             if (!stopping && error == QProcess::FailedToStart) status(process.errorString() + "\n" + logPath());
         });
         connect(&process, &QProcess::finished, this, [this] {
+            initializeTimeout.stop(); cancelGeneric("Language server stopped.");
             ready = false;
             if (!stopping) {
                 const auto detail = QString::fromLocal8Bit(serverError).trimmed().section('\n', -1);
                 status(detail.isEmpty() ? tr("Language server stopped.") : tr("Language server stopped: %1").arg(detail));
+                lastState = detail.isEmpty() ? "Stopped unexpectedly" : detail;
+                if (QSettings().value("lsp/autoRestart", false).toBool() && restartAttempts < qBound(0, QSettings().value("lsp/restartLimit", 2).toInt(), 5)) {
+                    ++restartAttempts; const auto token = ++restartGeneration;
+                    QTimer::singleShot(1000 * restartAttempts, this, [this, token] { if (token == restartGeneration && !stopping && !running()) restart(); });
+                }
             }
         });
+        initializeTimeout.setSingleShot(true);
+        connect(&initializeTimeout, &QTimer::timeout, this, [this] { lastState = "Initialization timed out"; log("timeout", lastState); status(lastState); process.kill(); });
+        requestWatchdog.setInterval(1000);
+        connect(&requestWatchdog, &QTimer::timeout, this, [this] {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            for (int id : generic.keys()) if (now - generic.value(id).started > 15000) {
+                auto query = generic.take(id); send("$/cancelRequest", {{"id", id}});
+                query.callback({{"error", QJsonObject{{"message", "Language server request timed out."}}}});
+            }
+        }); requestWatchdog.start();
         debounce.setSingleShot(true);
         debounce.setInterval(280);
         connect(&debounce, &QTimer::timeout, this, [this] { synchronize(); });
@@ -94,6 +122,7 @@ public:
     ~OutlineClient() override { stop(); }
     void start(const QString &program, const QStringList &arguments, const QString &directory) {
         stop();
+        lastProgram = program; lastArguments = arguments; lastState = "Starting"; capabilities = {};
         root = directory;
         log("start", program + " " + arguments.join(' '));
         readBuffer.clear();
@@ -132,8 +161,8 @@ public:
         process.start(executable, actualArguments);
     }
     void stop() {
-        stopping = true;
-        debounce.stop();
+        stopping = true; ++restartGeneration; initializeTimeout.stop(); cancelGeneric("Request canceled.");
+        lastState = "Stopped"; debounce.stop();
         if (process.state() != QProcess::NotRunning) {
             if (ready) {
                 send("shutdown", {}, 2);
@@ -153,6 +182,29 @@ public:
         openSources.clear();
         openVersions.clear();
     }
+    bool initialized() const { return ready; }
+    bool matchesVersion(const QString &uri, int version) const { return openVersions.contains(uri) && openVersions.value(uri) == version; }
+    bool supports(const QString &capability) const { const auto v = capabilities.value(capability); return v.isObject() || v.toBool(); }
+    const QJsonObject &serverCapabilities() const { return capabilities; }
+    QString profileKey;
+    QString lastState = "Not started";
+    QString progressText;
+    QHash<QString, QJsonValue> progressTokens;
+    qint64 lastLatency = -1, initializationMs = -1;
+    void cancelProgress() { for (const auto &token : progressTokens) send("window/workDoneProgress/cancel", {{"token", token}}); }
+    void restart() { const auto file = QUrl(currentUri).toLocalFile(), kind = language, text = source; const auto program = lastProgram, directory = root; const auto args = lastArguments; start(program, args, directory); update(file, kind, text); }
+    int request(const QString &method, const QJsonObject &params, const QString &capability,
+        std::function<void(const QJsonObject &)> callback, bool documentBound = true) {
+        if (!ready || (!capability.isEmpty() && !supports(capability))) {
+            callback({{"error", QJsonObject{{"message", ready ? "The language server does not support this operation." : "Language server is not ready."}}}}); return 0;
+        }
+        if (generic.size() >= 32) { callback({{"error", QJsonObject{{"message", "Too many pending language requests."}}}}); return 0; }
+        if (debounce.isActive()) { debounce.stop(); synchronize(false); }
+        const int id = ++requestId;
+        generic.insert(id, {currentUri, revision, QDateTime::currentMSecsSinceEpoch(), documentBound, std::move(callback)});
+        send(method, params, id); return id;
+    }
+    void cancelRequest(int id) { if (generic.contains(id)) { auto q = generic.take(id); send("$/cancelRequest", {{"id", id}}); q.callback({{"error", QJsonObject{{"message", "Request canceled."}}}}); } }
     const QString &documentUri() const { return currentUri; }
     const QString &documentSource() const { return source; }
     qint64 processId() const { return process.processId(); }
@@ -261,7 +313,18 @@ public:
 
 private:
     QProcess process;
-    QTimer debounce;
+    QTimer debounce, initializeTimeout, requestWatchdog;
+    QElapsedTimer initializeClock;
+    QString lastProgram; QStringList lastArguments;
+    int restartAttempts = 0, restartGeneration = 0;
+    QJsonObject capabilities;
+    struct Query { QString uri; int revision; qint64 started; bool documentBound; std::function<void(const QJsonObject &)> callback; };
+    QHash<int, Query> generic;
+    QHash<int, qint64> measured;
+    void cancelGeneric(const QString &message) {
+        const auto queries = generic; generic.clear(); measured.clear();
+        for (const auto &q : queries) q.callback({{"error", QJsonObject{{"message", message}}}});
+    }
     QByteArray readBuffer, serverError;
     QString root, currentUri, openUri, language, source;
     bool ready = false, stopping = false;
@@ -280,7 +343,7 @@ private:
     void send(const QString &method, const QJsonObject &params, int id = 0) {
         QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}};
         if (method != "shutdown" && method != "exit") message.insert("params", params);
-        if (id) message.insert("id", id);
+        if (id) { message.insert("id", id); measured.insert(id, QDateTime::currentMSecsSinceEpoch()); if (measured.size() > 256) measured.erase(measured.begin()); }
         write(message);
     }
     void write(const QJsonObject &message) {
@@ -307,7 +370,7 @@ private:
             openVersions.insert(openUri, version);
         }
         syncedRevision = revision;
-        if (openUri.isEmpty() || !withSymbols) return;
+        if (openUri.isEmpty() || !withSymbols || !QSettings().value("lsp/features/" + profileKey + "/symbols", true).toBool()) return;
         if (symbolCache.contains(openUri) && symbolSources.value(openUri) == source) {
             symbols(symbolCache.value(openUri));
             return;
@@ -344,6 +407,13 @@ private:
     void receive(const QJsonObject &response) {
         const auto id = response.value("id");
         const auto method = response.value("method").toString();
+        if (method.isEmpty() && id.isDouble() && measured.contains(id.toInt())) lastLatency = QDateTime::currentMSecsSinceEpoch() - measured.take(id.toInt());
+        if (method.isEmpty() && id.isDouble() && generic.contains(id.toInt())) {
+            auto query = generic.take(id.toInt());
+            if (!query.documentBound || (query.uri == currentUri && query.revision == revision)) query.callback(response);
+            else query.callback({{"error", QJsonObject{{"message", "Document changed while the request was running."}}}});
+            return;
+        }
         if (!method.isEmpty() && !id.isUndefined()) {
             QJsonObject reply{{"jsonrpc", "2.0"}, {"id", id}};
             if (method == "workspace/configuration") {
@@ -356,6 +426,8 @@ private:
                     config.append(configured.isValid() ? QJsonValue::fromVariant(configured) : web ? QJsonValue(QJsonObject{}) : QJsonValue(QJsonValue::Null));
                 }
                 reply.insert("result", config);
+            } else if (method == "window/workDoneProgress/create") {
+                reply.insert("result", QJsonValue(QJsonValue::Null));
             } else if (method == "workspace/workspaceFolders") {
                 reply.insert("result", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},
                     {"name", QFileInfo(root).fileName()}}});
@@ -364,6 +436,15 @@ private:
             return;
         }
         if (!method.isEmpty()) {
+            if (method == "$/progress") {
+                const auto params = response.value("params").toObject(), value = params.value("value").toObject();
+                const auto token = params.value("token"); const auto key = QString::fromUtf8(QJsonDocument(QJsonArray{token}).toJson(QJsonDocument::Compact));
+                if (value.value("kind").toString() == "end") progressTokens.remove(key);
+                else if (value.value("cancellable").toBool()) progressTokens.insert(key, token);
+                progressText = (value.value("title").toString() + " " + value.value("message").toString() +
+                    (value.contains("percentage") ? QString(" %1%").arg(value.value("percentage").toInt()) : QString())).trimmed();
+                if (value.value("kind").toString() == "end") progressText = "Finished";
+            }
             if (method == "textDocument/publishDiagnostics") {
                 const auto params = response.value("params").toObject();
                 const auto reported = QUrl(params.value("uri").toString());
@@ -376,7 +457,11 @@ private:
         }
         if (id.toInt() == 1) {
             if (response.contains("error")) { log("initialize error", QString::fromUtf8(QJsonDocument(response.value("error").toObject()).toJson())); status(tr("Language server initialization failed. Log: %1").arg(logPath())); return; }
-            log("initialize", "Language server ready");
+            initializeTimeout.stop(); initializationMs = initializeClock.elapsed();
+            capabilities = response.value("result").toObject().value("capabilities").toObject();
+            const auto encoding = capabilities.value("positionEncoding").toString("utf-16");
+            if (encoding != "utf-16") { status("Unsupported server position encoding: " + encoding); process.kill(); return; }
+            log("initialize", "Language server ready"); lastState = "Ready";
             ready = true;
             send("initialized", {});
             status(tr("Language server ready"));

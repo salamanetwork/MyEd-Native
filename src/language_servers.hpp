@@ -39,14 +39,14 @@ public:
         const auto identity = selectedKey + '\n' + root;
         auto *client = sessions.value(identity);
         if (!client) {
-            client = new OutlineClient(this); sessions.insert(identity, client);
+            client = new OutlineClient(this); client->profileKey = selectedKey; sessions.insert(identity, client);
             const auto live = [this, client] { return active == client; };
-            client->symbols = [this, live](const QJsonArray &v) { if (live()) symbols(v); };
+            client->symbols = [this, live](const QJsonArray &v) { if (live() && enabled("symbols")) symbols(v); };
             client->diagnostics = [this, client, live](const QJsonArray &v) {
                 auto &cache = diagnosticCache[client];
                 if (cache.size() >= 128 && !cache.contains(client->documentUri())) cache.erase(cache.begin());
                 cache.insert(client->documentUri(), {QCryptographicHash::hash(client->documentSource().toUtf8(), QCryptographicHash::Sha256), v});
-                if (live()) diagnostics(v);
+                if (live() && enabled("diagnostics")) diagnostics(v);
             };
             client->references = [this, live](const QJsonArray &v) { if (live()) references(v); };
             client->rename = [this, live](const QJsonObject &v) { if (live()) rename(v); };
@@ -74,6 +74,14 @@ public:
         else diagnostics({});
     }
     void stopAll() { for (auto *client : sessions) client->stop(); }
+    bool enabled(const QString &feature) const { return QSettings().value("lsp/features/" + selectedKey + "/" + feature, true).toBool(); }
+    OutlineClient *activeClient() const { return active; }
+    QMap<QString, OutlineClient *> clients() const { QMap<QString, OutlineClient *> result; for (auto i = sessions.cbegin(); i != sessions.cend(); ++i) result.insert(i.key(), i.value()); return result; }
+    bool request(const QString &method, const QJsonObject &params, const QString &capability,
+        std::function<void(const QJsonObject &)> callback, bool bound = true) {
+        if (!active) { callback({{"error", QJsonObject{{"message", "Start the language server first."}}}}); return false; }
+        return active->request(method, params, capability, std::move(callback), bound) != 0;
+    }
     bool running() const { return active && active->running(); }
     qint64 activeProcessId() const { return active ? active->processId() : 0; }
     int runningCount() const { int n = 0; for (auto *client : sessions) n += client->running(); return n; }
@@ -84,12 +92,12 @@ public:
         result.sort(); return result;
     }
     void update(const QString &file, const QString &kind, const QString &text) { if (active) active->update(file, kind, text); }
-    bool goToDefinition(int line, int column, bool declaration = false, bool fallback = false) { return active && active->goToDefinition(line, column, declaration, fallback); }
-    bool requestReferences(int line, int column) { return active && active->requestReferences(line, column); }
-    bool requestRename(int line, int column, const QString &name) { return active && active->requestRename(line, column, name); }
-    bool requestHover(int line, int column, quint64 id) { return active && active->requestHover(line, column, id); }
-    bool requestCompletions(int line, int column, quint64 id) { return active && active->requestCompletions(line, column, id); }
-    bool requestSignature(int line, int column, quint64 id) { return active && active->requestSignature(line, column, id); }
+    bool goToDefinition(int line, int column, bool declaration = false, bool fallback = false) { return enabled("navigation") && active && active->goToDefinition(line, column, declaration, fallback); }
+    bool requestReferences(int line, int column) { return enabled("navigation") && active && active->requestReferences(line, column); }
+    bool requestRename(int line, int column, const QString &name) { return enabled("actions") && active && active->requestRename(line, column, name); }
+    bool requestHover(int line, int column, quint64 id) { return enabled("hover") && active && active->requestHover(line, column, id); }
+    bool requestCompletions(int line, int column, quint64 id) { return enabled("completion") && active && active->requestCompletions(line, column, id); }
+    bool requestSignature(int line, int column, quint64 id) { return enabled("signature") && active && active->requestSignature(line, column, id); }
     std::function<void(const QJsonArray &)> symbols = [](const QJsonArray &) {}, diagnostics = [](const QJsonArray &) {}, references = [](const QJsonArray &) {};
     std::function<void(const QJsonObject &)> rename = [](const QJsonObject &) {};
     std::function<void(const QJsonValue &)> definition = [](const QJsonValue &) {};

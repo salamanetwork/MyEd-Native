@@ -225,7 +225,7 @@ Window::Window() : outline(this) {
         problemsDock->hide();
         connect(&problems, &QTreeWidget::itemActivated, this,
                 [this](QTreeWidgetItem *item) { navigateSymbol(item); });
-        outline.diagnostics = [this](const QJsonArray &entries) { showDiagnostics(entries); };
+        outline.diagnostics = [this](const QJsonArray &entries) { currentDiagnostics = entries; showDiagnostics(entries); };
         outline.rename = [this](const QJsonObject &response) { previewRename(response); };
         outline.definition = [this](const QJsonValue &result) { displayDefinition(result); };
         outline.completions = [this](quint64 id, const QJsonValue &result) {
@@ -979,6 +979,7 @@ void Window::addEditorMenus(QMenu *file, QMenu *edit, QMenu *view, QMenu *lsp, Q
         addDocumentTools(file, view, tools);
         addTaskTools(tools);
         addExtensionTools(tools);
+        addInsightTools(go, view, lsp, tools);
         auto *syntax = tools->addMenu(tr("Syntax Highlighting"));
         connect(syntax, &QMenu::aboutToShow, this, [this, syntax] {
             syntax->clear();

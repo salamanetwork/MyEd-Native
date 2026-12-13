@@ -2,6 +2,7 @@
 
 #include "syntax.hpp"
 #include "content_tools.hpp"
+#include "code_structure.hpp"
 #include "edit_history.hpp"
 #include "spaced_plain_layout.hpp"
 #include <QPlainTextEdit>
@@ -67,7 +68,11 @@ public:
         gutter.setObjectName("lineNumberGutter");
         connect(this, &QPlainTextEdit::blockCountChanged, this, [this] { updateGutter(); });
         connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &, int) { gutter.update(); if (!minimap.isHidden()) minimap.update(); });
-        connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { markLine(); });
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] { markLine(); viewport()->update(); });
+        connect(this, &QPlainTextEdit::textChanged, this, [this] {
+            if (!foldedLines.isEmpty()) unfoldAll();
+            structureRevision = -1;
+        });
         completion.setWidget(this);
         completion.setCaseSensitivity(Qt::CaseInsensitive);
         completion.setModel(&suggestions);
@@ -257,6 +262,7 @@ public:
     }
 
     void setLanguage(const QString &kind) {
+        structureRevision = -1; inlayLabels = {};
         editorLanguage = kind;
         highlighter->setLanguage(kind);
         suggestions.clear();
@@ -431,6 +437,74 @@ public:
         markLine();
     }
 
+
+    const QList<CodeStructure::Range> &structure() {
+        if (structureRevision != document()->revision()) {
+            structureRevision = document()->revision(); structureCache.clear(); bracketMask.clear(); blockDepths = {0};
+            if (document()->characterCount() <= 2 * 1024 * 1024) {
+                const auto text = toPlainText(); structureCache = CodeStructure::ranges(text, editorLanguage); bracketMask = CodeStructure::mask(text, editorLanguage);
+                int depth = 0; for (auto c : bracketMask) { if ((c == '(' || c == '[' || c == '{')) ++depth; else if ((c == ')' || c == ']' || c == '}')) depth = qMax(0, depth - 1); else if (c == '\n') blockDepths.append(depth); }
+            }
+        }
+        return structureCache;
+    }
+    int bracketDepth() {
+        structure(); const auto cursor = textCursor(); int depth = blockDepths.value(cursor.blockNumber());
+        const auto part = bracketMask.mid(cursor.block().position(), cursor.positionInBlock());
+        for (auto c : part) { if ((c == '(' || c == '[' || c == '{')) ++depth; else if ((c == ')' || c == ']' || c == '}')) depth = qMax(0, depth - 1); }
+        return depth;
+    }
+    QStringList scopeNames(int line = -1) {
+        if (line < 0) line = textCursor().blockNumber();
+        QStringList names;
+        for (const auto &range : structure()) if (!range.comment && range.first <= line && line <= range.last) names.append(range.title.left(120));
+        return names;
+    }
+    void unfoldAll() {
+        foldedLines.clear();
+        for (auto block = document()->begin(); block.isValid(); block = block.next()) { block.setVisible(true); block.setLineCount(qMax(1, block.layout()->lineCount())); }
+        document()->markContentsDirty(0, document()->characterCount()); viewport()->update(); gutter.update();
+    }
+    void fold(int mode, int level = 1) {
+        const auto values = structure(); unfoldAll(); const int here = textCursor().blockNumber();
+        int deepest = -1;
+        if (mode == 3) for (int i = 0; i < values.size(); ++i) if (values[i].first <= here && here <= values[i].last) deepest = i;
+        for (int i = 0; i < values.size(); ++i) {
+            const auto &range = values[i];
+            const bool hide = mode == 0 ? range.depth >= level && !range.comment : mode == 1 ? range.comment :
+                mode == 2 ? !range.comment && !(range.first <= here && here <= range.last) : i == deepest;
+            if (hide) foldedLines.insert(range.first);
+        }
+        applyFolds();
+    }
+    void applyFolds() {
+        const auto values = structure();
+        for (const auto &range : values) if (foldedLines.contains(range.first)) {
+            for (int i = range.first + 1; i <= range.last; ++i) { auto block = document()->findBlockByNumber(i); if (block.isValid()) { block.setVisible(false); block.setLineCount(0); } }
+        }
+        if (!textCursor().block().isVisible()) { auto block = textCursor().block(); while (block.isValid() && !block.isVisible()) block = block.previous(); if (block.isValid()) setTextCursor(QTextCursor(block)); }
+        document()->markContentsDirty(0, document()->characterCount()); viewport()->update(); gutter.update();
+    }
+    QVariantList foldedState() const { QVariantList result; for (int line : foldedLines) result.append(line); return result; }
+    void restoreFoldedState(const QVariantList &state) { for (const auto &v : state) if (v.toInt() >= 0 && v.toInt() < blockCount()) foldedLines.insert(v.toInt()); applyFolds(); }
+    void revealLine(int line) {
+        if (!document()->findBlockByNumber(line).isVisible()) unfoldAll();
+    }
+    void matchBracket(bool select) {
+        if (document()->characterCount() > 2 * 1024 * 1024) return;
+        auto cursor = textCursor(); const auto text = toPlainText(); int p = cursor.position();
+        int other = CodeStructure::matching(text, p, editorLanguage);
+        if (other < 0 && p > 0) { --p; other = CodeStructure::matching(text, p, editorLanguage); }
+        if (other < 0) return;
+        revealLine(document()->findBlock(other).blockNumber());
+        if (select) { cursor.setPosition(qMin(p, other) + 1); cursor.setPosition(qMax(p, other), QTextCursor::KeepAnchor); }
+        else cursor.setPosition(other);
+        setTextCursor(cursor); ensureCursorVisible();
+    }
+    void setInlayLabels(const QJsonArray &hints) { inlayLabels = hints; viewport()->update(); }
+    bool scopeHighlight = false, stickyScope = false, actionsAvailable = false;
+    std::function<void()> requestCodeActions;
+
     int zoom = 0;
 
 protected:
@@ -441,6 +515,28 @@ protected:
 
     void paintEvent(QPaintEvent *event) override {
         QPlainTextEdit::paintEvent(event);
+        if (stickyScope || !inlayLabels.isEmpty()) {
+            QPainter painter(viewport());
+            if (stickyScope) {
+                const auto names = scopeNames(firstVisibleBlock().blockNumber());
+                if (!names.isEmpty()) { painter.fillRect(0, 0, viewport()->width(), fontMetrics().height() + 6, palette().window()); painter.setPen(palette().color(QPalette::WindowText)); painter.drawText(6, fontMetrics().ascent() + 3, names.last()); }
+            }
+            int shown = 0; QHash<int, int> hintOffsets;
+            for (const auto &value : inlayLabels) {
+                if (++shown > 400) break;
+                const auto hint = value.toObject(); const auto position = hint.value("position").toObject();
+                const auto block = document()->findBlockByNumber(position.value("line").toInt(-1));
+                if (!block.isValid() || !block.isVisible()) continue;
+                const int column = position.value("character").toInt(-1); if (column < 0 || column >= block.length()) continue;
+                QTextCursor c(block); c.setPosition(block.position() + column); const auto rect = cursorRect(c); if (!viewport()->rect().intersects(rect)) continue;
+                QString label; const auto raw = hint.value("label");
+                if (raw.isString()) label = raw.toString(); else for (const auto &part : raw.toArray()) label += part.toObject().value("value").toString();
+                c.movePosition(QTextCursor::EndOfBlock); const auto endRect = cursorRect(c);
+                const int x = endRect.x() + 16 + hintOffsets.value(block.blockNumber()); const int width = qMin(240, fontMetrics().horizontalAdvance(label.left(80)) + 6);
+                hintOffsets[block.blockNumber()] += width + 8;
+                painter.fillRect(x, rect.y(), width, rect.height(), palette().alternateBase()); painter.setPen(palette().color(QPalette::PlaceholderText)); painter.drawText(x + 3, rect.y() + fontMetrics().ascent(), label.left(80));
+            }
+        }
         if (caretSpotlight && hasFocus()) {
             QPainter painter(viewport()); painter.setRenderHint(QPainter::Antialiasing);
             auto color = palette().color(QPalette::Highlight); color.setAlpha(90);
@@ -739,6 +835,11 @@ protected:
     }
 
 private:
+    QString bracketMask; QList<int> blockDepths;
+    QList<CodeStructure::Range> structureCache;
+    int structureRevision = -1;
+    QSet<int> foldedLines;
+    QJsonArray inlayLabels;
     bool rectangleDragging = false;
     int rectangleAnchor = 0;
     QList<QTextCursor> extraCarets;
@@ -938,7 +1039,13 @@ private:
     public:
         explicit Gutter(Editor *editor) : QWidget(editor), owner(editor) {}
     protected:
-        void paintEvent(QPaintEvent *) override { owner->paintNumbers(this); }
+        void paintEvent(QPaintEvent *) override {
+            owner->paintNumbers(this);
+            if (owner->actionsAvailable) { QPainter p(this); p.setPen(Qt::NoPen); p.setBrush(palette().color(QPalette::Highlight)); p.drawEllipse(QPoint(6, owner->cursorRect().center().y()), 4, 4); }
+        }
+        void mousePressEvent(QMouseEvent *event) override {
+            if (event->position().x() < 14 && qAbs(event->position().y() - owner->cursorRect().center().y()) < owner->fontMetrics().height() && owner->actionsAvailable && owner->requestCodeActions) owner->requestCodeActions();
+        }
     private:
         Editor *owner;
     };
@@ -1086,6 +1193,14 @@ private:
             extra.format.setBackground(palette().highlight());
             extra.format.setForeground(palette().highlightedText());
             selections.append(extra);
+        }
+        if (scopeHighlight) {
+            const int here = textCursor().blockNumber();
+            for (const auto &range : structure()) if (!range.comment && range.first <= here && here <= range.last) {
+                auto a = document()->findBlockByNumber(range.first), b = document()->findBlockByNumber(range.last);
+                QTextEdit::ExtraSelection scope; scope.cursor = QTextCursor(a); scope.cursor.setPosition(b.position() + b.length() - 1, QTextCursor::KeepAnchor);
+                auto color = palette().color(QPalette::Highlight); color.setAlpha(18); scope.format.setBackground(color); selections.prepend(scope);
+            }
         }
         setExtraSelections(selections);
         gutter.update();
