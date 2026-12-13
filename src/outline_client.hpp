@@ -143,7 +143,7 @@ class OutlineClient : public QObject {
         connect(&requestWatchdog, &QTimer::timeout, this, [this] {
             const auto now = QDateTime::currentMSecsSinceEpoch();
             for (int id : generic.keys())
-                if (now - generic.value(id).started >
+                if (generic.contains(id) && now - generic.value(id).started >
                     qBound(1000, QSettings().value("lsp/requestTimeoutMs", 15000).toInt(), 60000)) {
                     auto query = generic.take(id);
                     ++timeoutCount;
@@ -252,6 +252,7 @@ class OutlineClient : public QObject {
                 process.waitForFinished(500);
             }
         }
+        measured.clear();
         ready = false;
         currentUri.clear();
         openUri.clear();

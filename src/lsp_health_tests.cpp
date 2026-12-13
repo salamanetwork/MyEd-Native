@@ -2,6 +2,7 @@
 #include "language_servers.hpp"
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QTemporaryDir>
 #include <QThread>
 

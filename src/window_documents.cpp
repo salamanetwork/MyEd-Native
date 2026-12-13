@@ -116,7 +116,7 @@ void Window::addDocument(const QString &path, const QString &text) {
             return result;
         };
         doc->source->inspectSymbol = [this, doc](Editor *editor, int position, bool jump, bool declaration) {
-            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()||!completionOption("server",doc->language,true).toBool()) return;
+            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
             QTextCursor target(editor->document());
             target.setPosition(position);
             if (jump) {
@@ -130,7 +130,7 @@ void Window::addDocument(const QString &path, const QString &text) {
             }
         };
         doc->source->semanticCompletion = [this, doc](Editor *editor) {
-            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty()) return;
+            if (current() != doc || doc->path.isEmpty() || serverKey(doc).isEmpty() || !completionOption("server", doc->language, true).toBool()) return;
             if (!outline.running() || outlineKind != serverKey(doc)) startLanguageServer(false);
             if (!outline.running() || outlineKind != serverKey(doc)) return;
             const auto cursor = editor->textCursor();
