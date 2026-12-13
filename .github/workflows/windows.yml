@@ -20,6 +20,9 @@ jobs:
       - id: compile
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Show performance measurements
+        shell: pwsh
+        run: Get-Content build/performance-baseline.json
       - run: cmake --install build --config Release --prefix "${{ github.workspace }}/stage"
       - name: Verify staged installation hashes
         shell: pwsh

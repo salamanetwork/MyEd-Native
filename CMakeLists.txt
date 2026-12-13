@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.8.0 LANGUAGES C CXX)
+project(MyEdNative VERSION 0.8.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -21,6 +21,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/MyEdVersion.iss" DESTINATION .)
 qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/main.cpp
   src/stability.cpp
+  src/settings_restore.cpp
+  src/window_maintenance.cpp
+  src/followup_tests.cpp
   src/crash_monitor.cpp
   src/window_stability.cpp
   src/stability_tests.cpp
@@ -84,7 +87,7 @@ foreach(font_file FiraCode-Medium.ttf FiraCode-LICENSE.txt)
   endif()
 endforeach()
 install(FILES third_party/libvterm/LICENSE DESTINATION share/MyEd/licenses/libvterm)
-install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md docs/FIX_0_6_2_AR.md docs/UX_0_7_0_AR.md docs/STABILITY_0_8_0_AR.md DESTINATION share/MyEd/docs)
+install(FILES docs/EXTENSIONS.md docs/BATCH_76_100_AR.md docs/BATCH_101_150_AR.md docs/BATCH_151_250_AR.md docs/BATCH_251_275_AR.md docs/FIX_0_6_2_AR.md docs/UX_0_7_0_AR.md docs/STABILITY_0_8_0_AR.md docs/STABILITY_0_8_1_AR.md DESTINATION share/MyEd/docs)
 install(TARGETS MyEd RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 qt_generate_deploy_app_script(TARGET MyEd OUTPUT_SCRIPT deployment NO_UNSUPPORTED_PLATFORM_ERROR)
 install(SCRIPT ${deployment})
@@ -106,3 +109,6 @@ set_tests_properties(stability_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=off
 
 add_test(NAME performance_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--performance-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
 set_tests_properties(performance_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+add_test(NAME stability_followup_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--followup-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
+set_tests_properties(stability_followup_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)

@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QMap>
 #include <QObject>
 #include <QProcess>
@@ -20,6 +21,7 @@
 #include <QUuid>
 #include <QVersionNumber>
 #include <functional>
+#include <memory>
 #include <utility>
 
 struct ExtensionManifest {
@@ -111,8 +113,21 @@ class ExtensionHost : public QObject {
         const auto folder =
             QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/extension-logs";
         QDir().mkpath(folder);
+        const auto logs = QDir(folder).entryInfoList({this->manifest.id + "_*.log"}, QDir::Files, QDir::Time);
+        const int keep = qBound(1, QSettings().value("extensions/logRetention", 10).toInt(), 50);
+        for (int n = keep - 1; n < logs.size(); ++n) {
+            QLockFile guard(logs[n].absoluteFilePath() + ".lock");
+            guard.setStaleLockTime(0);
+            if (!guard.tryLock(0))
+                continue;
+            QFile::remove(logs[n].absoluteFilePath());
+            QFile::remove(logs[n].absoluteFilePath() + ".previous");
+        }
         logFile = QDir(folder).filePath(this->manifest.id + '_' +
                                         QUuid::createUuid().toString(QUuid::Id128).left(8) + ".log");
+        logGuard = std::make_unique<QLockFile>(logFile + ".lock");
+        logGuard->setStaleLockTime(0);
+        logGuard->tryLock(0);
         connect(&process, &QProcess::started, this, [this] {
             write({{"type", "initialize"},
                    {"apiVersion", 1},
@@ -263,6 +278,7 @@ class ExtensionHost : public QObject {
     QByteArray buffer;
     QTimer startup, watchdog;
     QString logFile;
+    std::unique_ptr<QLockFile> logGuard;
     QHash<qint64, qint64> pending;
     qint64 sequence = 0, receivedBytes = 0, sentBytes = 0;
     int timeouts = 0;

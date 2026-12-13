@@ -22,6 +22,9 @@ inline QList<SettingSpec> settingSpecs() {
             {"files/largeFileThresholdKiB",1024,"Large-file threshold 128–8192 KiB of decoded text"},
             {"files/largeFileSkipServices",true,"Skip automatic language-service startup in large-file mode"},
             {"index/enabled",true,"Enable background project indexing"},
+            {"index/autoPauseHighCpu",false,"Pause indexing when sampled overall CPU is high; manual pause is preserved"},
+            {"index/cpuPauseThreshold",90,"Pause threshold 50–99%; resume 15 points below it"},
+            {"extensions/logRetention",10,"Keep 1–50 log sessions per extension"},
             {"index/throttleMs",0,"Delay 0–20 ms per indexed file to reduce background load"},
             {"extensions/stopOnTimeout",true,"Stop only an unresponsive extension after its command timeout"},
             {"extensions/logLimitMiB",2,"Per-extension log rotation limit 1–16 MiB"},
@@ -150,7 +153,7 @@ inline bool parseSettings(const QJsonObject &document, QVariantMap &result, QStr
                 {"editor/caretWidth", {1, 8}},        {"editor/caretBlink", {0, 3000}},
                 {"editor/readingColumns", {40, 160}}, {"preferences/uiZoom", {-5, 12}},
                 {"index/memoryMiB", {16, 1024}},      {"files/openBudgetMiB", {32, 4096}},
-                {"explorer/sortColumn", {0, 3}}, {"diagnostics/lagThresholdMs",{50,10000}}, {"index/throttleMs",{0,20}}, {"files/largeFileThresholdKiB",{128,8192}}, {"extensions/logLimitMiB",{1,16}}};
+                {"explorer/sortColumn", {0, 3}}, {"diagnostics/lagThresholdMs",{50,10000}}, {"index/throttleMs",{0,20}}, {"index/cpuPauseThreshold",{50,99}}, {"extensions/logRetention",{1,50}}, {"files/largeFileThresholdKiB",{128,8192}}, {"extensions/logLimitMiB",{1,16}}};
             if (ranges.contains(i.key()) && (value.toInt() < ranges.value(i.key()).first ||
                                              value.toInt() > ranges.value(i.key()).second)) {
                 error = "Out of range: " + i.key();

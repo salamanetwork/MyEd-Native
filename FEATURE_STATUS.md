@@ -158,3 +158,9 @@ Windows x64 Release compilation, native_smoke (5.60s), panel_popup_smoke (0.62s)
   ZIP SHA-256: f1715d1970ddd8196356ea14d1b1d148bac8da73e9af7260253f1f51a90d2c37
 
 The Windows crash fixture validates a separate helper writing a minidump for a deliberately raised exception in an isolated child, not reproduction of the user's earlier Qt exception. Performance gates use three generated 2500-function files and repeated cached switches, with external LSP/index auto-start disabled for repeatability; this is not a real-server benchmark or a universal latency promise. Native panel popup regression continues to run with the Windows QPA plugin. Diagnostic mode keyboard focus traversal/Esc dismissal is exercised. Actual GitHub release checks and assistive-technology acceptance remain manual. Initial compilation exposed Windows header ordering and a constructor-shadowed lambda capture; both were fixed before this successful run. Main remains unchanged.
+
+## User acceptance of 0.8.0
+On 2026-12-13 the user reported successful testing and authorized continuing development. Preserve source 8aefa5d9834e6a3b3149525c2ec1a36592ab2b59 and its 0.8.0 artifacts as the tested rollback point.
+
+## Current work: 0.8.1 stability follow-up
+Validation pending. Scope: docs/STABILITY_0_8_1_AR.md. Staged settings restore with preview/digest, per-root index cache inspection/repair, optional adaptive CPU pause with manual-pause preservation, stable-release lookup, extension log retention and restart. Main remains unchanged; remaining broader proposals stay explicitly open.

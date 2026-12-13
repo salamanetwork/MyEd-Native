@@ -149,12 +149,12 @@ class IndexProcess : public QObject {
         return process.processId();
     }
     QJsonObject summary() const {
-        return {{"files", result.files},      {"reused", result.reused},
-                {"skipped", result.skipped},  {"estimatedBytes", double(result.estimatedBytes)},
-                {"roots", result.roots},      {"reasons", QJsonArray::fromStringList(result.reasons)},
-                {"error", result.error},      {"elapsedMs", double(elapsedMs())},
-                {"progress", progress},       {"paused", paused},
-                {"canceled", result.canceled}};
+        return {{"files", result.files},     {"reused", result.reused},
+                {"skipped", result.skipped}, {"estimatedBytes", double(result.estimatedBytes)},
+                {"roots", result.roots},     {"reasons", QJsonArray::fromStringList(result.reasons)},
+                {"error", result.error},     {"elapsedMs", double(elapsedMs())},
+                {"progress", progress},      {"paused", paused},
+                {"loadPaused", loadPaused},  {"canceled", result.canceled}};
     }
     bool start(QJsonObject o) {
         elapsed.start();
@@ -170,9 +170,18 @@ class IndexProcess : public QObject {
                       {"--index-worker", temp.filePath("request.json")});
         return true;
     }
+    void loadPause(bool value) {
+        if (loadPaused == value)
+            return;
+        loadPaused = value;
+        updatePauseFile();
+    }
     void pause(bool value) {
         paused = value;
-        if (value) {
+        updatePauseFile();
+    }
+    void updatePauseFile() {
+        if (paused || loadPaused) {
             QFile f(temp.filePath("pause"));
             f.open(QIODevice::WriteOnly);
         } else
@@ -183,7 +192,7 @@ class IndexProcess : public QObject {
         killProcessTree(&process);
     }
     int progress = 0;
-    bool finished = false, paused = false, canceled = false;
+    bool finished = false, paused = false, loadPaused = false, canceled = false;
     ProjectIndexResult result;
 
   private:

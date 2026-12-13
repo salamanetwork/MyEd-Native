@@ -282,3 +282,53 @@ int integrityWorker(const QString &root, const QString &output) {
                : 5;
 }
 } // namespace Stability
+
+namespace Stability {
+bool adaptiveIndexPause(double cpu, bool paused, int threshold) {
+    if (cpu < 0)
+        return paused;
+    return paused ? cpu > threshold - 15 : cpu >= threshold;
+}
+double systemCpuPercent() {
+    static QElapsedTimer sampleClock;
+    static double latest = -1;
+    if (sampleClock.isValid() && sampleClock.elapsed() < 500)
+        return latest;
+    if (sampleClock.isValid())
+        sampleClock.restart();
+    else
+        sampleClock.start();
+    static quint64 oldIdle = 0, oldTotal = 0;
+    quint64 idle = 0, total = 0;
+#ifdef Q_OS_WIN
+    FILETIME i, k, u;
+    if (!GetSystemTimes(&i, &k, &u))
+        return -1;
+    const auto ticks = [](FILETIME f) {
+        return (quint64(f.dwHighDateTime) << 32) | f.dwLowDateTime;
+    };
+    idle = ticks(i);
+    total = ticks(k) + ticks(u);
+#else
+    QFile file("/proc/stat");
+    if (!file.open(QIODevice::ReadOnly))
+        return -1;
+    const auto fields = file.readLine().simplified().split(' ');
+    if (fields.size() < 5 || fields[0] != "cpu")
+        return -1;
+    // guest values are already included in user/nice; omit them from total.
+    for (int n = 1; n < qMin(9, int(fields.size())); ++n)
+        total += fields[n].toULongLong();
+    idle = fields[4].toULongLong() + fields.value(5).toULongLong();
+#endif
+    const auto elapsed = total >= oldTotal ? total - oldTotal : 0,
+               free = idle >= oldIdle ? idle - oldIdle : 0;
+    const bool initialized = oldTotal != 0;
+    oldTotal = total;
+    oldIdle = idle;
+    if (!initialized || !elapsed)
+        return -1;
+    latest = qBound(0.0, 100.0 * (double(elapsed) - double(free)) / double(elapsed), 100.0);
+    return latest;
+}
+} // namespace Stability

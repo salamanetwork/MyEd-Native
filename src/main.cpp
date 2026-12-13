@@ -27,6 +27,18 @@ int main(int argc, char **argv) {
         QCoreApplication worker(argc, argv);
         return Stability::integrityWorker(worker.arguments().value(2), worker.arguments().value(3));
     }
+    if (argc == 5 && QByteArray(argv[1]) == "--inspect-index-cache") {
+        QCoreApplication worker(argc, argv);
+        const auto values = worker.arguments();
+        const auto result = readIndexCache(values.value(2), values.value(3));
+        QSaveFile out(values.value(4));
+        const auto bytes = QJsonDocument(QJsonObject{{"root", values.value(2)},
+                                                     {"status", result.status},
+                                                     {"entries", result.files.size()},
+                                                     {"invalidEntries", result.invalidEntries}})
+                               .toJson();
+        return out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size() && out.commit() ? 0 : 2;
+    }
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("MyEd Native"));
     app.setApplicationVersion(QStringLiteral(MYED_VERSION));
@@ -45,6 +57,7 @@ int main(int argc, char **argv) {
         return runMockDebugAdapter();
     std::unique_ptr<QTemporaryDir> smokeSettings;
     if (app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
+        app.arguments().contains("--followup-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"))) {
         smokeSettings = std::make_unique<QTemporaryDir>();
         if (!smokeSettings->isValid())
@@ -61,9 +74,18 @@ int main(int argc, char **argv) {
                                        &app);
     const bool testing =
         app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
+        app.arguments().contains("--followup-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"));
     if (!testing) {
         QString error;
+        if (app.arguments().contains("--cancel-settings-restore"))
+            Stability::cancelSettingsRestore();
+        if (!app.arguments().contains("--safe-mode") &&
+            !QSettings().value("startup/safeModeNext", false).toBool() &&
+            !Stability::applyPendingSettingsRestore(error)) {
+            QMessageBox::critical(nullptr, "Settings Restore", error);
+            return 2;
+        }
         if (!Stability::prepareSettings(error)) {
             QMessageBox::critical(nullptr, "Settings Compatibility", error);
             return 2;
@@ -88,6 +110,10 @@ int main(int argc, char **argv) {
     }
     if (!Stability::safeMode())
         loadSyntaxDefinitions();
+    if (app.arguments().contains("--followup-smoke")) {
+        extern int verifyStabilityFollowup(QApplication &);
+        return verifyStabilityFollowup(app);
+    }
     if (app.arguments().contains("--stability-smoke")) {
         extern int verifyStability(QApplication &);
         return verifyStability(app);

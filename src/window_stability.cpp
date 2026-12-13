@@ -42,6 +42,12 @@ void Window::addStabilityCommands() {
     add(tr("Updates…"), "Help", [this] {
         updatesCenter();
     });
+    add(tr("Local Settings Backups / Restore…"), "Settings", [this] {
+        localSettingsBackups();
+    });
+    add(tr("Index Cache Maintenance…"), "Workspace", [this] {
+        indexCacheMaintenance();
+    });
     add(tr("Backup Settings…"), "Settings", [this] {
         QString error;
         const auto path = Stability::backupSettings(&error);
@@ -167,6 +173,19 @@ void Window::stabilityCenter() {
             if (auto host = extensions.value(row->data(0, Qt::UserRole).toString()))
                 host->stop();
     });
+    button(tr("Restart Extension"), [this, extensionsView] {
+        const auto *row = extensionsView->currentItem();
+        if (!row)
+            return;
+        auto host = extensions.value(row->data(0, Qt::UserRole).toString());
+        if (!host)
+            return;
+        host->stop();
+        QTimer::singleShot(200, host, [host] {
+            if (host)
+                host->start();
+        });
+    });
     button(tr("Permissions…"), [this, dialog, extensionsView] {
         const auto *row = extensionsView->currentItem();
         if (!row)
@@ -247,6 +266,7 @@ void Window::stabilityCenter() {
                 });
         connect(dialog, &QDialog::finished, worker, [worker] {
             killProcessTree(worker);
+            worker->disconnect();
         });
         worker->start(QCoreApplication::applicationFilePath(),
                       {"--integrity-worker", root, temp->filePath("report.json")});
@@ -373,7 +393,9 @@ void Window::updatesCenter() {
         releases->clear();
         status->setText(QObject::tr("Checking releases…"));
         QNetworkRequest request(
-            QUrl("https://api.github.com/repos/salamanetwork/MyEd-Native/releases?per_page=20"));
+            QUrl(channel->currentText() == "stable"
+                     ? "https://api.github.com/repos/salamanetwork/MyEd-Native/releases/latest"
+                     : "https://api.github.com/repos/salamanetwork/MyEd-Native/releases?per_page=20"));
         request.setRawHeader("Accept", "application/vnd.github+json");
         request.setRawHeader("User-Agent", "MyEd-Native");
         request.setTransferTimeout(15000);
@@ -396,6 +418,12 @@ void Window::updatesCenter() {
                 channel->setEnabled(true);
                 *bytes += reply->readAll();
                 const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (code == 404) {
+                    status->setText(QObject::tr("No published release is available. Development CI "
+                                                "installers are separate from published releases."));
+                    reply->deleteLater();
+                    return;
+                }
                 if (reply->error() != QNetworkReply::NoError || code != 200 || bytes->size() > 1024 * 1024) {
                     status->setText(QObject::tr("Update check failed (%1): %2. No files were installed.")
                                         .arg(code)
@@ -405,13 +433,14 @@ void Window::updatesCenter() {
                 }
                 QJsonParseError error;
                 const auto data = QJsonDocument::fromJson(*bytes, &error);
-                if (error.error != QJsonParseError::NoError || !data.isArray()) {
+                if (error.error != QJsonParseError::NoError || (!data.isArray() && !data.isObject())) {
                     status->setText(QObject::tr("Invalid release response"));
                     reply->deleteLater();
                     return;
                 }
-                const auto updates = Stability::selectUpdates(data.array(), channel->currentText(),
-                                                              QCoreApplication::applicationVersion());
+                const auto updates =
+                    Stability::selectUpdates(data.isArray() ? data.array() : QJsonArray{data.object()},
+                                             channel->currentText(), QCoreApplication::applicationVersion());
                 for (const auto &v : updates) {
                     const auto o = v.toObject();
                     auto *row = new QListWidgetItem(

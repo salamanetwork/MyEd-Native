@@ -1,4 +1,6 @@
 #include "window.hpp"
+#include "stability.hpp"
+#include "index_process.hpp"
 #include "panel_title_bar.hpp"
 #include "toolbar_icons.hpp"
 #include <QActionGroup>
@@ -102,6 +104,7 @@ QVariant MyEdFileSystemModel::data(const QModelIndex &index, int role) const {
 
 Window::Window() : outline(this) {
         connect(&indexTimer, &QTimer::timeout, this, [this] { scanWorkspace(); });
+        auto *loadTimer=new QTimer(this);loadTimer->setInterval(1000);connect(loadTimer,&QTimer::timeout,this,[this]{if(!indexService||indexService->finished)return;const bool enabled=QSettings().value("index/autoPauseHighCpu",false).toBool();if(!enabled){indexService->loadPause(false);return;}const auto cpu=Stability::systemCpuPercent();indexService->loadPause(Stability::adaptiveIndexPause(cpu,indexService->loadPaused,QSettings().value("index/cpuPauseThreshold",90).toInt()));});loadTimer->start();
         defaultFont = qApp->font();
         defaultPalette = qApp->palette();
         resize(1130, 760);

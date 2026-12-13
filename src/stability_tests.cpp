@@ -233,6 +233,7 @@ bool Window::verifyPerformance(QApplication &app) {
             t.start();
             openFile(path);
             app.processEvents();
+            Stability::metric("benchmark-cached-switch-ui",t.elapsed(),QFileInfo(path).suffix());
             if (t.elapsed() > 1500 || !current() || current()->source->toPlainText() != contents.value(path))
                 return false;
         }

@@ -47,7 +47,7 @@ void Window::showIndexStatus() {
         summary->setText(
             indexService && !indexService->finished
                 ? tr("%1 · %2 files processed · worker budget %3MiB")
-                      .arg(indexService->paused ? tr("Paused") : tr("Indexing in separate process"))
+                      .arg(indexService->paused ? tr("Paused manually") : indexService->loadPaused ? tr("Paused for system CPU load") : tr("Indexing in separate process"))
                       .arg(indexService->progress)
                       .arg(QSettings().value("index/memoryMiB", 128).toInt())
                 : tr("No active index worker"));

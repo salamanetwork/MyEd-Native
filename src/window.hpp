@@ -58,6 +58,7 @@ public:
     bool verifyRefinedUx(QApplication &app);
     bool verifyPerformance(QApplication &app);
     bool verifyStabilityUi(QApplication &app);
+    bool verifyMaintenanceUi(QApplication &app);
 
     Document *current() const { return static_cast<Document *>(tabs.currentWidget()); }
     bool loadWorkspace(const QString &path, bool report = true);
@@ -292,6 +293,8 @@ private:
     void editGitIgnore();
     void repositoryConnection();
     void addStabilityCommands();
+    void localSettingsBackups();
+    void indexCacheMaintenance();
     void stabilityCenter();
     void updatesCenter();
     QJsonObject lastIndexReport;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDir>
+#include "index_cache.hpp"
 #include "project_files.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -39,12 +40,9 @@ inline ProjectIndexResult buildProjectIndex(const QString &root, const QString &
     const QHash<QString, QString> &languages, const QStringList &excluded, bool honorGit, bool reveal,
     const std::shared_ptr<std::atomic_bool> &cancel, const std::shared_ptr<std::atomic_int> &progress) {
     ProjectIndexResult result;
-    QJsonObject old;
-    QFile saved(cachePath);
-    if (saved.open(QIODevice::ReadOnly) && saved.size() <= 64 * 1024 * 1024)
-        old = QJsonDocument::fromJson(saved.readAll()).object();
-    if (old.value("schema").toInt() != 1 || old.value("root").toString() != root) old = {};
-    const auto previous = old.value("files").toObject();
+    const auto cached=readIndexCache(root,cachePath);
+    const auto previous=cached.files;
+    if(cached.status!="valid")result.reasons.append("Cache: "+cached.status);
     QJsonObject next;
     QStringList pending{root};
     const QRegularExpression identifier(QStringLiteral("[\\p{L}_][\\p{L}\\p{N}_]{1,127}"));
