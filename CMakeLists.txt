@@ -117,3 +117,11 @@ set_tests_properties(stability_followup_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLA
 
 add_test(NAME lsp_health_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--lsp-health-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
 set_tests_properties(lsp_health_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+if(WIN32)
+  qt_add_executable(MyEdCrashProbe src/crash_probe.cpp src/crash_monitor.cpp)
+  target_include_directories(MyEdCrashProbe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_link_libraries(MyEdCrashProbe PRIVATE Qt6::Widgets dbghelp)
+  add_test(NAME crash_context_smoke COMMAND MyEdCrashProbe)
+  set_tests_properties(crash_context_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+endif()

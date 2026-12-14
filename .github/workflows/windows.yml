@@ -17,6 +17,10 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
       - run: cmake -S . -B build -A x64
+      - name: Build isolated crash-context probe
+        run: cmake --build build --config Release --target MyEdCrashProbe --parallel
+      - name: Verify crash exception context before full build
+        run: ctest --test-dir build -C Release --output-on-failure -R "^crash_context_smoke$"
       - id: compile
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure

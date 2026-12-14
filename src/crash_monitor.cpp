@@ -13,7 +13,8 @@
 namespace {
 struct CrashSignal {
     DWORD threadId;
-    ULONG_PTR pointers;
+    EXCEPTION_RECORD record;
+    CONTEXT context;
 };
 HANDLE crashEvent = nullptr, completedEvent = nullptr, mapping = nullptr;
 CrashSignal *signalData = nullptr;
@@ -21,7 +22,9 @@ LONG WINAPI captureUnhandled(EXCEPTION_POINTERS *exception) {
     if (!signalData || !crashEvent || !completedEvent)
         return EXCEPTION_CONTINUE_SEARCH;
     signalData->threadId = GetCurrentThreadId();
-    signalData->pointers = reinterpret_cast<ULONG_PTR>(exception);
+    signalData->record = *exception->ExceptionRecord;
+    signalData->record.ExceptionRecord = nullptr; // Do not follow a remote chained-record pointer.
+    signalData->context = *exception->ContextRecord;
     MemoryBarrier();
     SetEvent(crashEvent);
     WaitForSingleObject(completedEvent, 5000);
@@ -71,8 +74,10 @@ int crashWatch(const QStringList &args) {
     if (data && WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0) {
         HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(args[4].utf16()), GENERIC_WRITE, 0, nullptr,
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        MINIDUMP_EXCEPTION_INFORMATION exception{
-            data->threadId, reinterpret_cast<EXCEPTION_POINTERS *>(data->pointers), TRUE};
+        EXCEPTION_RECORD record = data->record;
+        CONTEXT context = data->context;
+        EXCEPTION_POINTERS pointers{&record, &context};
+        MINIDUMP_EXCEPTION_INFORMATION exception{data->threadId, &pointers, FALSE};
         bool written = false;
         DWORD failure = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
         QElapsedTimer retryClock;
