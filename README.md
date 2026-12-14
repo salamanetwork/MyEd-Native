@@ -47,4 +47,4 @@ Bounded completion candidate collection, optional stalled-server recovery, cance
 
 ### Index consistency 0.8.4
 
-Optional source-content verification for cached project words, bounded source/cache reads, cooperative worker cancellation with bounded forced-stop fallback and per-root hash/reuse diagnostics. See [usage and limits](docs/INDEX_INTEGRITY_0_8_4_AR.md). Windows validation pending for this batch.
+Optional source-content verification for cached project words, bounded source/cache reads, cooperative worker cancellation with bounded forced-stop fallback and per-root hash/reuse diagnostics. See [usage and limits](docs/INDEX_INTEGRITY_0_8_4_AR.md). Windows x64 compilation, 9/9 CTest suites, five extra stability runs, staged integrity verification and setup packaging passed in [run 49326272839](https://github.com/salamanetwork/MyEd-Native/actions/runs/49326272839) for source `099c60107cc3b5313f47bc4f8ef12ee8f8e4e4f1`. Real-project interactive acceptance remains pending.
