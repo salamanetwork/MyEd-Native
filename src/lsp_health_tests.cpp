@@ -49,6 +49,8 @@ int verifyLspHealth(QApplication &app) {
             return client.initialized();
         }))
         return 204;
+    if (client.goToDefinition(0, 0, true))
+        return 234; // No declarationProvider: never send an unsupported method.
     quint64 sequence = 0;
     client.completions = [&](quint64 id, const QJsonValue &) {
         sequence = id;
@@ -249,6 +251,51 @@ int verifyLspHealth(QApplication &app) {
         }))
         return 226;
     settings.setValue("lsp/autoRestart", false);
+    client.stop();
+    const auto global = folder.filePath("node/global");
+    const auto local = folder.filePath("project/node_modules/typescript/lib");
+    if (!QDir().mkpath(global + "/node_modules/typescript/lib") || !QDir().mkpath(local))
+        return 235;
+    for (const auto &path :
+         QStringList{global + "/node_modules/typescript/lib/tsserver.js", local + "/tsserver.js"}) {
+        QFile output(path);
+        if (!output.open(QIODevice::WriteOnly))
+            return 236;
+        output.write("// fixture");
+    }
+    const auto localScript = QFileInfo(local + "/tsserver.js").canonicalFilePath();
+    if (findTypeScriptRuntime(folder.filePath("project"), global + "/typescript-language-server.exe", {}) !=
+        localScript)
+        return 237;
+    if (findTypeScriptRuntime(folder.filePath("unrelated"), global + "/typescript-language-server.exe", {})
+            .isEmpty())
+        return 238;
+    if (findTypeScriptRuntime(folder.path(), {}, {}, local) != localScript)
+        return 239;
+    if (!findTypeScriptRuntime(folder.path(), {}, {}, folder.filePath("missing")).isEmpty())
+        return 240;
+    client.profileKey = "typescript";
+    settings.setValue("lsp/typescript/runtimePath", local);
+    settings.setValue("lsp/initializeTimeoutMs", 1000);
+    const int previousTimeouts = client.timeoutCount;
+    client.start(QCoreApplication::applicationFilePath(), {"--mock-lsp", "init-error"}, folder.path());
+    if (client.initializationOptions.value("tsserver").toObject().value("path").toString() != localScript)
+        return 241;
+    if (!wait([&] {
+            return client.lastState.contains("TypeScript installation") && client.processId() == 0;
+        }))
+        return 242;
+    QElapsedTimer rejected;
+    rejected.start();
+    while (rejected.elapsed() < 1200) {
+        app.processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    if (client.initialized() || client.timeoutCount != previousTimeouts ||
+        !client.lastState.contains("TypeScript installation"))
+        return 243;
+    settings.remove("lsp/typescript/runtimePath");
+    settings.remove("lsp/initializeTimeoutMs");
     client.stop();
     return 0;
 }

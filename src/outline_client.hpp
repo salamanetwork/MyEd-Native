@@ -1,6 +1,7 @@
 #pragma once
 
 #include "uri_mapping.hpp"
+#include "typescript_runtime.hpp"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -100,6 +101,7 @@ class OutlineClient : public QObject {
                   {"rootUri", QUrl::fromLocalFile(root).toString()},
                   {"workspaceFolders", QJsonArray{QJsonObject{{"uri", QUrl::fromLocalFile(root).toString()},
                                                               {"name", QFileInfo(root).fileName()}}}},
+                  {"initializationOptions", initializationOptions},
                   {"capabilities",
                    QJsonObject{
                        {"general", QJsonObject{{"positionEncodings", QJsonArray{"utf-16"}}}},
@@ -109,7 +111,7 @@ class OutlineClient : public QObject {
                  1);
         });
         connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            log("process error", process.errorString());
+            log(stopping ? "process stop" : "process error", process.errorString());
             if (!stopping && error == QProcess::FailedToStart) {
                 lastState = process.errorString();
                 status(lastState + "\n" + logPath());
@@ -199,6 +201,17 @@ class OutlineClient : public QObject {
         consecutiveTimeouts = 0;
         capabilities = {};
         root = directory;
+        initializationOptions = {};
+        if (profileKey == "typescript" && mappingRemote.isEmpty()) {
+            const auto configured=QSettings().value("lsp/typescript/runtimePath").toString();
+            const auto runtime=findTypeScriptRuntime(directory,program,languageServerPaths(),configured);
+            if(!runtime.isEmpty()) {
+                initializationOptions.insert("tsserver",QJsonObject{{configured.trimmed().isEmpty()?"fallbackPath":"path",runtime}});
+                log("typescript runtime",runtime);
+            } else log("typescript runtime", configured.isEmpty()
+                ? "No local/global tsserver.js detected. Install TypeScript in the same Node environment or configure its path."
+                : "Configured tsserver.js path is missing or unreadable: "+configured);
+        }
         log("start", program + " " + arguments.join(' '));
         readBuffer.clear();
         serverError.clear();
@@ -319,6 +332,7 @@ class OutlineClient : public QObject {
                 {"recoveryReason", retryReason},
                 {"consecutiveTimeouts", consecutiveTimeouts}};
     }
+    QJsonObject initializationOptions;
     QString profileKey;
     QString lastState = "Not started";
     QString progressText;
@@ -396,6 +410,7 @@ class OutlineClient : public QObject {
             debounce.stop();
             synchronize();
         }
+        if (!supports(declaration ? "declarationProvider" : "definitionProvider")) return false;
         if (definitionRevision.size() >= 64)
             cancelTracked(definitionRevision);
         definitionRevision.insert(++requestId, revision);
@@ -791,7 +806,13 @@ class OutlineClient : public QObject {
             if (response.contains("error")) {
                 log("initialize error",
                     QString::fromUtf8(QJsonDocument(response.value("error").toObject()).toJson()));
-                status(tr("Language server initialization failed. Log: %1").arg(logPath()));
+                initializeTimeout.stop();
+                ready=false;
+                lastState=response.value("error").toObject().value("message").toString(tr("Language server initialization failed."));
+                status(lastState + "\n" + logPath());
+                // A rejected initialize is terminal; don't misreport a second timeout or retry a missing dependency.
+                stopping=true;
+                process.kill();
                 return;
             }
             initializeTimeout.stop();

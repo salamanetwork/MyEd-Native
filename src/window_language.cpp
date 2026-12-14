@@ -171,6 +171,12 @@ void Window::configureServer() {
         tr("Executable and arguments for %1. Quote paths containing spaces.\nAn empty value uses the preset, when available.").arg(language),
         QLineEdit::Normal, settings.value("lsp/" + key, preset.command).toString(), &accepted);
     if (accepted) {
+        if(key=="typescript") {
+            const auto runtime=QInputDialog::getText(this,tr("TypeScript Runtime"),tr("Optional path to typescript/lib/tsserver.js or its lib folder.\nLeave empty to discover the project/global TypeScript installation automatically."),QLineEdit::Normal,settings.value("lsp/typescript/runtimePath").toString(),&accepted).trimmed();
+            if(!accepted)return;
+            if(!runtime.isEmpty() && findTypeScriptRuntime({}, {}, {},runtime).isEmpty()) {problem(tr("Choose a readable tsserver.js file or its lib folder."));return;}
+            settings.setValue("lsp/typescript/runtimePath",runtime);
+        }
         settings.setValue("lsp/" + key, command.trimmed());
         outline.stopProfile(key);
         auto &times = serverLookupTimes();

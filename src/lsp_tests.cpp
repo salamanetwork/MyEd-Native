@@ -42,6 +42,10 @@ int runMockLanguageServer(const QString &name) {
             }
             continue;
         }
+        if(method=="initialize" && name=="init-error") {
+            write({{"jsonrpc","2.0"},{"id",id},{"error",QJsonObject{{"code",-32603},{"message","Could not find a valid TypeScript installation (mock)"}}}});
+            continue;
+        }
         if (method == "test/crash") return 9;
         if (method == "test/noReply") continue;
         QJsonValue result;
