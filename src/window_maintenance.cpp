@@ -152,6 +152,7 @@ void Window::indexCacheMaintenance() {
     QStringList roots = workspaceRoots;
     for (const auto &p : projects)
         roots.append(p.root);
+    for (const auto &p : projects) roots.append(p.folders);
     if (!activeRoot.isEmpty())
         roots.prepend(activeRoot);
     roots.removeDuplicates();

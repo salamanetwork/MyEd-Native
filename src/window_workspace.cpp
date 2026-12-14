@@ -182,13 +182,19 @@ bool Window::verifyContexts() {
         if (!fixture.isValid() || !dir.mkdir("project") || !dir.mkdir("folder")) return false;
         QFile project(dir.filePath("test.edx"));
         if (!project.open(QIODevice::WriteOnly)) return false;
-        project.write(R"({"schemaVersion":1,"name":"Test","root":"project"})");
+        project.write(R"({"schemaVersion":1,"name":"Test","root":"project","folders":["folder","folder","missing"],"virtualFolders":{"Shared":["test.edx"]}})");
         project.close();
         QFile work(dir.filePath("test.edw"));
         if (!work.open(QIODevice::WriteOnly)) return false;
         work.write(R"({"schemaVersion":1,"projects":["test.edx"]})");
         work.close();
         if (!loadWorkspace(work.fileName())) return false;
+        if(projects.size()!=1 || projects.first().folders!=QStringList{dir.filePath("folder")})return false;
+        if(rootForFile(dir.filePath("folder/example.rs"))!=dir.filePath("folder"))return false;
+        bool virtualSeen=false;
+        for(int i=0;i<workspaceView.count();++i)if(workspaceView.item(i)->data(Qt::UserRole+3).toString()=="Shared")virtualSeen=true;
+        if(!virtualSeen)return false;
+        if(tree.contextMenuPolicy()!=Qt::CustomContextMenu || symbols.contextMenuPolicy()!=Qt::CustomContextMenu || problems.contextMenuPolicy()!=Qt::CustomContextMenu)return false;
         standaloneFolder = dir.filePath("folder");
         updateContext();
         if (console.directory != dir.filePath("folder")) return false;
@@ -290,7 +296,7 @@ void Window::closeEvent(QCloseEvent *event) {
 void Window::indexWorkspace() {
     if(Stability::safeMode()||!QSettings().value("index/enabled",true).toBool()){cancelProjectIndex();return;}
     const auto *doc = current();
-    QStringList roots=workspaceRoots;for(const auto &project:projects)if(!roots.contains(project.root))roots.append(project.root);if(!activeRoot.isEmpty()&&!roots.contains(activeRoot))roots.prepend(activeRoot);if(roots.isEmpty()&&doc&&!doc->path.isEmpty())roots.append(QFileInfo(doc->path).absolutePath());
+    QStringList roots=workspaceRoots;for(const auto &project:projects){roots.append(project.root); roots.append(project.folders);}if(!activeRoot.isEmpty()&&!roots.contains(activeRoot))roots.prepend(activeRoot);if(roots.isEmpty()&&doc&&!doc->path.isEmpty())roots.append(QFileInfo(doc->path).absolutePath());
     if(!QSettings().value("index/allWorkspaceRoots",true).toBool()&&!roots.isEmpty())roots={activeRoot.isEmpty()?roots.first():activeRoot};roots.removeDuplicates();roots.removeAll(QString());
     const auto root=roots.join('\n');
     if (root == indexRoot) return;
@@ -449,7 +455,12 @@ Project Window::readProject(const QString &path) {
         const QFileInfo definition(path);
         const QFileInfo root(definition.dir().absoluteFilePath(data.value("root").toString(".")));
         if (!root.isDir()) return {};
-        return {definition.canonicalFilePath(), name, root.canonicalFilePath()};
+        QStringList folders;
+        for (const auto &entry : data.value("folders").toArray()) {
+            const auto folder = QFileInfo(definition.dir().absoluteFilePath(entry.toString())).canonicalFilePath();
+            if (QFileInfo(folder).isDir() && folder != root.canonicalFilePath() && !folders.contains(folder)) folders.append(folder);
+        }
+        return {definition.canonicalFilePath(), name, root.canonicalFilePath(), folders};
     }
 
 void Window::setProjects(const QList<Project> &next, int row) {
@@ -486,6 +497,27 @@ void Window::updateContext() {
             auto *entry = new QListWidgetItem(myEdFileIcon(project.file), project.name, &workspaceView);
             entry->setData(Qt::UserRole + 1, i);
         }
+        for (const auto &root : workspaceRoots) {
+            auto *entry = new QListWidgetItem(myEdFileIcon(root), root, &workspaceView);
+            entry->setData(Qt::UserRole + 2, root);
+        }
+        for (int i = 0; i < projects.size(); ++i) for (const auto &root : projects[i].folders) {
+            auto *entry = new QListWidgetItem(myEdFileIcon(root), projects[i].name + " / " + root, &workspaceView);
+            entry->setData(Qt::UserRole + 2, root);
+        }
+        for (int i=0;i<projects.size();++i) {
+            const auto groups=loadObject(projects[i].file).value("virtualFolders").toObject();
+            for(auto group=groups.begin();group!=groups.end();++group){
+                auto *entry=new QListWidgetItem(projects[i].name+" / ["+group.key()+"]",&workspaceView);
+                entry->setData(Qt::UserRole+3,group.key());entry->setData(Qt::UserRole+4,i);
+                for(const auto &file:group.value().toArray()){
+                    const auto path=QFileInfo(projects[i].file).dir().absoluteFilePath(file.toString());
+                    auto *member=new QListWidgetItem(myEdFileIcon(path),"    "+QFileInfo(path).fileName(),&workspaceView);
+                    member->setData(Qt::UserRole,path);member->setToolTip(path);
+                }
+            }
+        }
+        if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}
         refreshTaskExplorer();
         syncConsole();
         statusBar()->showMessage(activeRoot);

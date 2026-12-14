@@ -177,7 +177,8 @@ Window::Window() : outline(this) {
         tree.setModel(&model);
         model.setReadOnly(true);
         model.setFilter(QDir::AllEntries | QDir::NoDotAndDotDot);
-        for (int i = 1; i < model.columnCount(); ++i) tree.hideColumn(i);
+        for (int i = 2; i < model.columnCount(); ++i) tree.hideColumn(i);
+        setupExplorerActions();
         connect(&tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
             if (!model.isDir(index)) openFile(model.filePath(index));
         });
@@ -190,8 +191,10 @@ Window::Window() : outline(this) {
         auto *workspaceDock = dock(tr("Workspace Explorer"), &workspaceView, Qt::RightDockWidgetArea);
         workspaceDock->setObjectName("WorkspaceExplorer");
         connect(&workspaceView, &QListWidget::itemActivated, this, [this](QListWidgetItem *entry) {
+            const auto folder = entry->data(Qt::UserRole + 2).toString();
+            if (!folder.isEmpty()) { standaloneFolder = folder; updateContext(); return; }
             const auto project = entry->data(Qt::UserRole + 1);
-            if (project.isValid()) projectsView.setCurrentRow(project.toInt());
+            if (project.isValid()) { standaloneFolder.clear(); projectsView.setCurrentRow(project.toInt()); updateContext(); }
             else if (!entry->data(Qt::UserRole).toString().isEmpty()) openFile(entry->data(Qt::UserRole).toString());
         });
         auto *taskExplorer = new QWidget(this);
@@ -262,7 +265,7 @@ Window::Window() : outline(this) {
         };
         outline.status = [this](const QString &message) { statusBar()->showMessage(message, 8000); };
 
-        connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { updateContext(); });
+        connect(&projectsView, &QListWidget::currentRowChanged, this, [this] { standaloneFolder.clear(); updateContext(); });
         terminalDock = dock(tr("Terminal"), &terminal, Qt::BottomDockWidgetArea);
         auto *consoleDock = dock(tr("Task Console"), &console, Qt::BottomDockWidgetArea);
         consoleDock->setObjectName("TaskConsole");
@@ -345,7 +348,7 @@ Window::Window() : outline(this) {
         auto *work = menuBar()->addMenu(tr("&Workspace"));
         work->addAction(tr("Open Folder…"), this, [this] {
             const auto path = QFileDialog::getExistingDirectory(this, tr("Open Folder"));
-            if (!path.isEmpty()) { standaloneFolder = path; updateContext(); folderDock->show(); }
+            if (!path.isEmpty()) { if (!standaloneFolder.isEmpty() && !workspaceRoots.contains(standaloneFolder)) workspaceRoots.append(standaloneFolder); if (!workspaceRoots.contains(path)) workspaceRoots.append(path); standaloneFolder = path; updateContext(); folderDock->show(); }
         });
         work->addAction(tr("Reindex Project in Background"), this, [this] {
             indexRoot.clear();

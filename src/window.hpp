@@ -28,7 +28,7 @@ class TestExplorer;
 class IndexProcess;
 struct DiskWatchState;
 
-struct Project { QString file; QString name; QString root; };
+struct Project { QString file; QString name; QString root; QStringList folders; };
 
 QIcon myEdFileIcon(const QString &path);
 
@@ -110,6 +110,8 @@ private:
     QString runningIndexRoot;
     QTimer indexTimer;
 
+    void setupExplorerActions();
+    void addFolderToProject(const QString &path);
     void addWorkspaceTools(QMenu *tools);
     void applyProjectEditorSettings(Document *doc);
     QVariantMap effectiveEditorSettings(const QString &path, QMap<QString,QString> *sources = nullptr) const;

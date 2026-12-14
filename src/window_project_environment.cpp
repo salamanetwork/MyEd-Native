@@ -15,8 +15,10 @@
 
 QString Window::rootForFile(const QString &path) const {
     QStringList roots = workspaceRoots;
-    for (const auto &project : projects)
+    for (const auto &project : projects) {
         roots.append(project.root);
+        roots.append(project.folders);
+    }
     if (!standaloneFolder.isEmpty())
         roots.append(standaloneFolder);
     if (!activeRoot.isEmpty())

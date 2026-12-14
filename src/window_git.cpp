@@ -30,6 +30,8 @@ void Window::showGit(const QString &initialOperation) {
     for (const auto &p : projects)
         if (!roots.contains(p.root))
             roots.append(p.root);
+    for (const auto &p : projects) roots.append(p.folders);
+    roots.removeDuplicates();
     if (roots.isEmpty() && current())
         roots.append(QFileInfo(current()->path).absolutePath());
     repository->addItems(roots);

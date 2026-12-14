@@ -222,7 +222,7 @@ class OutlineClient : public QObject {
             QFile shim(program);
             if (shim.open(QIODevice::ReadOnly) && shim.size() < 65536) {
                 const auto content = QString::fromLocal8Bit(shim.readAll());
-                auto matches = QRegularExpression(R"npm("%dp0%[\\/]([^"\r\n]+)")npm",
+                auto matches = QRegularExpression(R"npm("%(?:dp0%|~dp0)[\\/]([^"\r\n]+)")npm",
                                                   QRegularExpression::CaseInsensitiveOption)
                                    .globalMatch(content);
                 while (matches.hasNext()) {
@@ -242,6 +242,7 @@ class OutlineClient : public QObject {
             }
         }
 #endif
+        log("launch", executable + " " + actualArguments.join(' '));
         process.start(executable, actualArguments);
     }
     void stop() {

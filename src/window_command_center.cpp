@@ -377,8 +377,13 @@ void Window::rebuildCommandMenus() {
                         });
             }
         }
-        if (searchWidget)
+        if (searchWidget) {
+            auto *spacer = toolbar->findChild<QWidget *>("GlobalSearchSpacer");
+            if (!spacer) { spacer = new QWidget(toolbar); spacer->setObjectName("GlobalSearchSpacer"); }
+            spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+            toolbar->addWidget(spacer);
             toolbar->addAction(searchWidget);
+        }
     }
 }
 void Window::commandCenter(const QString &initialCategory) {

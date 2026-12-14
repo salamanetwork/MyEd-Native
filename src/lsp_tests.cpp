@@ -119,6 +119,12 @@ process.stdin.on('data', chunk => {
         servers.update(folder.filePath("a.js"), "javascript", "let a = 1;");
         if (!waitForHover("shim", 12000)) { std::fprintf(stderr, "Node shim startup failed: %s\n", servers.descriptions().join("; ").toUtf8().constData()); return 100; }
         servers.stopAll();
+        if(!shim.open(QIODevice::WriteOnly|QIODevice::Truncate))return 101;
+        shim.write("@echo off\r\nnode \"%~dp0\\mock.js\" %*\r\n");shim.close();
+        received.clear();servers.select("npm-classic-shim",folder.path());servers.start(shim.fileName(),{},folder.path());
+        servers.update(folder.filePath("b.ts"),"typescript","let b: number = 2;");
+        if(!waitForHover("shim",12000))return 102;
+        servers.stopAll();
     }
 #endif
     return 0;

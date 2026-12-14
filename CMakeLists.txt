@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.8.4 LANGUAGES C CXX)
+project(MyEdNative VERSION 0.8.5 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -67,6 +67,7 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/window_documents.cpp
   src/window_language.cpp
   src/window_search.cpp
+  src/window_explorer.cpp
   src/window_workspace.cpp
 )
 target_include_directories(MyEd PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
