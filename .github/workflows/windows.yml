@@ -25,6 +25,10 @@ jobs:
         run: cmake --build build --config Release --target MyEdLspProbe --parallel
       - name: Verify recovery and completion policy before full build
         run: ctest --test-dir build -C Release --output-on-failure -R "^lsp_resilience_probe$"
+      - name: Build isolated index consistency probe
+        run: cmake --build build --config Release --target MyEdIndexProbe --parallel
+      - name: Verify content hashes and pause cancellation before full build
+        run: ctest --test-dir build -C Release --output-on-failure -R "^index_consistency_probe$"
       - id: compile
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure

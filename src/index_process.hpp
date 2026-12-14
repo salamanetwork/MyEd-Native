@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <iostream>
 #include <thread>
 
@@ -18,6 +19,11 @@ inline QJsonObject indexResultJson(const ProjectIndexResult &r) {
     }
     return {{"words", words},
             {"files", r.files},
+            {"hashedFiles", r.hashedFiles},
+            {"hashedBytes", double(r.hashedBytes)},
+            {"verified", r.verified},
+            {"parsed", r.parsed},
+            {"changedDuringRead", r.changedDuringRead},
             {"estimatedBytes", double(r.estimatedBytes)},
             {"roots", r.roots},
             {"reasons", QJsonArray::fromStringList(r.reasons)},
@@ -31,6 +37,11 @@ inline QJsonObject indexResultJson(const ProjectIndexResult &r) {
 inline ProjectIndexResult indexResultFromJson(const QJsonObject &o) {
     ProjectIndexResult r;
     r.files = o.value("files").toInt();
+    r.hashedFiles = o.value("hashedFiles").toInt();
+    r.hashedBytes = qint64(o.value("hashedBytes").toDouble());
+    r.verified = o.value("verified").toInt();
+    r.parsed = o.value("parsed").toInt();
+    r.changedDuringRead = o.value("changedDuringRead").toInt();
     r.estimatedBytes = qint64(o.value("estimatedBytes").toDouble());
     r.roots = o.value("roots").toArray();
     for (const auto &v : o.value("reasons").toArray())
@@ -62,6 +73,7 @@ inline int runIndexWorker(const QString &requestPath) {
     indexPolicy().throttleMs = qBound(0, o.value("throttleMs").toInt(), 20);
     indexPolicy().pausePath = o.value("pausePath").toString();
     indexPolicy().followSymlinks = o.value("followSymlinks").toBool();
+    indexPolicy().verifyContentHashes = o.value("verifyContentHashes").toBool();
     QHash<QString, QString> languages;
     const auto l = o.value("languages").toObject();
     for (auto i = l.begin(); i != l.end(); ++i)
@@ -72,8 +84,11 @@ inline int runIndexWorker(const QString &requestPath) {
     auto cancel = std::make_shared<std::atomic_bool>(false);
     auto progress = std::make_shared<std::atomic_int>(0);
     std::atomic_bool done = false;
+    const auto cancelPath = o.value("cancelPath").toString();
     std::thread monitor([&] {
         while (!done.load()) {
+            if (!cancelPath.isEmpty() && QFileInfo::exists(cancelPath))
+                cancel->store(true);
             std::cout << progress->load() << std::endl;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -89,8 +104,14 @@ inline int runIndexWorker(const QString &requestPath) {
     monitor.join();
     QSaveFile result(o.value("output").toString());
     const auto bytes = QJsonDocument(indexResultJson(r)).toJson(QJsonDocument::Compact);
-    return result.open(QIODevice::WriteOnly) && result.write(bytes) == bytes.size() && result.commit() ? 0
-                                                                                                       : 4;
+    const bool saved =
+        result.open(QIODevice::WriteOnly) && result.write(bytes) == bytes.size() && result.commit();
+    if (saved && r.canceled && !o.value("cancelAckPath").toString().isEmpty()) {
+        QFile acknowledgment(o.value("cancelAckPath").toString());
+        if (acknowledgment.open(QIODevice::WriteOnly))
+            acknowledgment.write("canceled\n");
+    }
+    return saved ? 0 : 4;
 }
 class IndexProcess : public QObject {
   public:
@@ -120,6 +141,8 @@ class IndexProcess : public QObject {
             finished = true;
             if (canceled) {
                 result.canceled = true;
+                cancelAcknowledged = code == 0 && status == QProcess::NormalExit &&
+                                     QFileInfo::exists(temp.filePath("cancel.ack"));
                 return;
             }
             QFile f(temp.filePath("result.json"));
@@ -149,19 +172,49 @@ class IndexProcess : public QObject {
         return process.processId();
     }
     QJsonObject summary() const {
-        return {{"files", result.files},     {"reused", result.reused},
-                {"skipped", result.skipped}, {"estimatedBytes", double(result.estimatedBytes)},
-                {"roots", result.roots},     {"reasons", QJsonArray::fromStringList(result.reasons)},
-                {"error", result.error},     {"elapsedMs", double(elapsedMs())},
-                {"progress", progress},      {"paused", paused},
-                {"loadPaused", loadPaused},  {"canceled", result.canceled}};
+        return {{"files", result.files},
+                {"hashedFiles", result.hashedFiles},
+                {"hashedBytes", double(result.hashedBytes)},
+                {"verified", result.verified},
+                {"parsed", result.parsed},
+                {"changedDuringRead", result.changedDuringRead},
+                {"reused", result.reused},
+                {"skipped", result.skipped},
+                {"estimatedBytes", double(result.estimatedBytes)},
+                {"roots", result.roots},
+                {"reasons", QJsonArray::fromStringList(result.reasons)},
+                {"error", result.error},
+                {"elapsedMs", double(elapsedMs())},
+                {"progress", progress},
+                {"paused", paused},
+                {"cancelMode", canceled ? (cancelAcknowledged ? "cooperative"
+                                           : forcedCancel     ? "forced"
+                                                              : "unacknowledged")
+                                        : "none"},
+                {"loadPaused", loadPaused},
+                {"canceled", result.canceled}};
     }
     bool start(QJsonObject o) {
-        elapsed.start();
-        if (!temp.isValid())
+        if (!temp.isValid() || process.state() != QProcess::NotRunning)
             return false;
+        ++generation;
+        finished = false;
+        canceled = false;
+        forcedCancel = false;
+        cancelAcknowledged = false;
+        progress = 0;
+        result = {};
+        buffer.clear();
+        diagnostic.clear();
+        QFile::remove(temp.filePath("cancel"));
+        QFile::remove(temp.filePath("cancel.ack"));
+        QFile::remove(temp.filePath("result.json"));
+        updatePauseFile();
+        elapsed.start();
         o.insert("output", temp.filePath("result.json"));
         o.insert("pausePath", temp.filePath("pause"));
+        o.insert("cancelPath", temp.filePath("cancel"));
+        o.insert("cancelAckPath", temp.filePath("cancel.ack"));
         QSaveFile request(temp.filePath("request.json"));
         const auto bytes = QJsonDocument(o).toJson();
         if (!request.open(QIODevice::WriteOnly) || request.write(bytes) != bytes.size() || !request.commit())
@@ -188,14 +241,32 @@ class IndexProcess : public QObject {
             QFile::remove(temp.filePath("pause"));
     }
     void cancel() {
+        if (canceled)
+            return;
         canceled = true;
-        killProcessTree(&process);
+        const int grace = qBound(0, QSettings().value("index/cancelGraceMs", 500).toInt(), 3000);
+        QFile marker(temp.filePath("cancel"));
+        if (grace == 0 || !marker.open(QIODevice::WriteOnly)) {
+            forcedCancel = true;
+            killProcessTree(&process);
+            return;
+        }
+        marker.close();
+        const auto token = generation;
+        QTimer::singleShot(grace, this, [this, token] {
+            if (token == generation && process.state() != QProcess::NotRunning) {
+                forcedCancel = true;
+                killProcessTree(&process);
+            }
+        });
     }
     int progress = 0;
     bool finished = false, paused = false, loadPaused = false, canceled = false;
     ProjectIndexResult result;
 
   private:
+    int generation = 0;
+    bool forcedCancel = false, cancelAcknowledged = false;
     QElapsedTimer elapsed;
     QProcess process;
     QTemporaryDir temp;

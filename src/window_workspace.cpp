@@ -353,6 +353,7 @@ void Window::scanWorkspace() {
     indexService=new IndexProcess(this);
     QJsonObject request{{"roots",indexRoot},{"cache",cache},{"languages",languageMap},{"excluded",QJsonArray::fromStringList(excluded)},{"honorGit",QSettings().value("project/respectGitignore",true).toBool()},{"reveal",QSettings().value("project/revealExcluded",false).toBool()},{"followSymlinks",QSettings().value("index/followSymlinks",false).toBool()},{"memoryMiB",QSettings().value("index/memoryMiB",128).toInt()}};
     QStringList priority;for(int i=0;i<tabs.count();++i)priority.append(static_cast<Document*>(tabs.widget(i))->path);
+    request.insert("verifyContentHashes", QSettings().value("index/verifyContentHashes",false).toBool());
     request.insert("priority",QJsonArray::fromStringList(priority));request.insert("throttleMs",QSettings().value("index/throttleMs",0).toInt());
     if(!indexService->start(request)){delete indexService;indexService=nullptr;indexTimer.stop();statusBar()->showMessage(tr("Could not start index worker"));}
 
