@@ -60,6 +60,7 @@ void Window::restoreSession(bool manual) {
         const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
         if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
         if(workspaceRoots.isEmpty()){workspaceRoots=settings.value("workspace/roots").toStringList();if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}}
+        if(QFileInfo(folder).isDir())standaloneFolder=folder;
         updateContext();
         const auto sessionKey = QStringLiteral("editorSessions/%1")
             .arg(QString::fromLatin1(activeRoot.toUtf8().toHex()));
@@ -152,6 +153,7 @@ void Window::namedSession(bool save) {
     }
     const int row = state.value("activeProjectRow", -1).toInt();
     if (row >= 0 && row < projectsView.count()) projectsView.setCurrentRow(row);
+    standaloneFolder=QFileInfo(folder).isDir()?folder:QString();
     updateContext();
     restoreEditors(state);
 }
@@ -469,7 +471,7 @@ void Window::setProjects(const QList<Project> &next, int row) {
         projectsView.clear();
         for (const auto &project : projects)
             new QListWidgetItem(myEdFileIcon(project.file), project.name, &projectsView);
-        if (row >= 0 && row < projects.size()) projectsView.setCurrentRow(row);
+        if (row >= 0 && row < projects.size()) { standaloneFolder.clear(); projectsView.setCurrentRow(row); }
         updateContext();
     }
 
@@ -504,6 +506,7 @@ void Window::updateContext() {
         for (int i = 0; i < projects.size(); ++i) for (const auto &root : projects[i].folders) {
             auto *entry = new QListWidgetItem(myEdFileIcon(root), projects[i].name + " / " + root, &workspaceView);
             entry->setData(Qt::UserRole + 2, root);
+            entry->setData(Qt::UserRole + 4, i);
         }
         for (int i=0;i<projects.size();++i) {
             const auto groups=loadObject(projects[i].file).value("virtualFolders").toObject();

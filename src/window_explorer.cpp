@@ -299,11 +299,15 @@ void Window::setupExplorerActions() {
                 });
             }
             const auto root = item->data(Qt::UserRole + 2).toString();
+            const int owner =
+                item->data(Qt::UserRole + 4).isValid() ? item->data(Qt::UserRole + 4).toInt() : -1;
             if (!root.isEmpty())
-                menu.addAction(tr("Remove Folder Reference"), this, [this, root] {
-                    workspaceRoots.removeAll(root);
-                    for (auto &project : projects)
-                        if (project.folders.contains(root)) {
+                menu.addAction(tr("Remove Folder Reference"), this, [this, root, owner] {
+                    if (owner < 0)
+                        workspaceRoots.removeAll(root);
+                    for (int i = 0; i < projects.size(); ++i) {
+                        auto &project = projects[i];
+                        if (i == owner && project.folders.contains(root)) {
                             auto data = loadObject(project.file);
                             QJsonArray entries;
                             for (const auto &entry : project.folders)
@@ -314,6 +318,7 @@ void Window::setupExplorerActions() {
                                 return;
                             project.folders.removeAll(root);
                         }
+                    }
                     if (standaloneFolder == root)
                         standaloneFolder.clear();
                     updateContext();
