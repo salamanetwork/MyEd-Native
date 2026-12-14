@@ -39,4 +39,4 @@ On Windows, use **Terminal → Open in Windows Terminal** for an external shell 
 
 ### Language service follow-up 0.8.2
 
-Per-language completion controls, a live server health dashboard, project-specific server disable, bounded response timings and configurable timeouts/restart limits. See [Arabic usage and limits](docs/LANGUAGE_SERVICES_0_8_2_AR.md). Windows validation is pending for this source revision.
+Per-language completion controls, a live server health dashboard, project-specific server disable, bounded response timings and configurable timeouts/restart limits. See [Arabic usage and limits](docs/LANGUAGE_SERVICES_0_8_2_AR.md). Windows x64 build, 7/7 CTest suites, five additional stability runs, installation integrity and installer packaging passed in [run 49193415027](https://github.com/salamanetwork/MyEd-Native/actions/runs/49193415027) for source `fcac7a98a3e314b585358383261d39471eb572fa`. Interactive acceptance on user projects remains pending.
