@@ -277,7 +277,7 @@ int verifyLspHealth(QApplication &app) {
     client.profileKey = "typescript";
     settings.setValue("lsp/typescript/runtimePath", local);
     settings.setValue("lsp/initializeTimeoutMs", 1000);
-    const int previousTimeouts = client.timeoutCount;
+    const int previousTimeouts = client.health().value("timeouts").toInt();
     client.start(QCoreApplication::applicationFilePath(), {"--mock-lsp", "init-error"}, folder.path());
     if (client.initializationOptions.value("tsserver").toObject().value("path").toString() != localScript)
         return 241;
@@ -291,7 +291,7 @@ int verifyLspHealth(QApplication &app) {
         app.processEvents(QEventLoop::AllEvents, 20);
         QThread::msleep(5);
     }
-    if (client.initialized() || client.timeoutCount != previousTimeouts ||
+    if (client.initialized() || client.health().value("timeouts").toInt() != previousTimeouts ||
         !client.lastState.contains("TypeScript installation"))
         return 243;
     settings.remove("lsp/typescript/runtimePath");
