@@ -7,6 +7,20 @@
 #include <QThread>
 
 int verifyLspHealth(QApplication &app) {
+    // Large candidate lists must stop at the cap without allocating provenance when hidden.
+    QStringList many;
+    many.reserve(100000);
+    for (int i = 0; i < 100000; ++i)
+        many.append("item" + QString::number(i));
+    CompletionCandidates bounded("item", 20, false);
+    bounded.append(many, "Workspace");
+    if (bounded.words.size() != 20 || bounded.examined != 20 || !bounded.origins.isEmpty())
+        return 214;
+    CompletionCandidates ordered("item", 3, true, {"item"});
+    ordered.append({"other", "itemA", "itemA", "item"}, "Server");
+    ordered.append({"itemA", "ITEMB"}, "Document");
+    if (ordered.words != QStringList{"itemA", "item", "ITEMB"} || ordered.origins.value("itemA") != "Server")
+        return 215;
     QSettings settings;
     settings.setValue("completion/delayMs", 20);
     settings.setValue("completion/languages/Python/delayMs", 90);
@@ -100,5 +114,109 @@ int verifyLspHealth(QApplication &app) {
     client.stop();
     if (client.health().value("pending").toInt() != 0 || client.running())
         return 213;
+    const auto pump = [&](int ms) {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms) {
+            app.processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+    };
+    const auto open = [&] {
+        client.start(QCoreApplication::applicationFilePath(), {"--mock-lsp", "health"}, folder.path());
+        client.update(folder.filePath("test.py"), "python", "value=1");
+        return wait([&] {
+            return client.initialized();
+        });
+    };
+    settings.setValue("lsp/autoRestart", true);
+    settings.setValue("lsp/restartLimit", 1);
+    client.resetRetryBudget();
+    if (!open())
+        return 216;
+    client.request("test/crash", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait([&] {
+            return client.health().value("restartPending").toBool();
+        }))
+        return 217;
+    settings.setValue("lsp/autoRestart", false);
+    pump(1300);
+    if (client.running() || client.health().value("restartPending").toBool())
+        return 218;
+    // A request belonging to an old document must not restart the active server.
+    settings.setValue("lsp/autoRestart", true);
+    settings.setValue("lsp/restartAfterTimeouts", 1);
+    client.resetRetryBudget();
+    if (!open())
+        return 227;
+    const auto activePid = client.processId();
+    bool staleExpired = false;
+    client.request(
+        "test/noReply", {}, "",
+        [&](const QJsonObject &) {
+            staleExpired = true;
+        },
+        true);
+    client.update(folder.filePath("other.py"), "python", "other=2");
+    if (!wait(
+            [&] {
+                return staleExpired;
+            },
+            4000))
+        return 228;
+    pump(1300);
+    if (client.processId() != activePid || client.health().value("restartPending").toBool())
+        return 229;
+    client.stop();
+    // A nonresponding but still running process can be recovered only when opted in.
+    settings.setValue("lsp/autoRestart", true);
+    settings.setValue("lsp/restartAfterTimeouts", 1);
+    client.resetRetryBudget();
+    if (!open())
+        return 219;
+    const auto previousPid = client.processId();
+    client.request("test/noReply", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait(
+            [&] {
+                return client.initialized() && client.processId() != previousPid &&
+                       client.health().value("retries").toInt() == 1;
+            },
+            8000))
+        return 220;
+    const auto recoveredPid = client.processId();
+    const auto timeouts = client.health().value("timeouts").toInt();
+    client.request("test/noReply", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait(
+            [&] {
+                return client.health().value("timeouts").toInt() > timeouts;
+            },
+            4000))
+        return 221;
+    pump(1300);
+    if (client.processId() != recoveredPid || client.health().value("restartPending").toBool())
+        return 222;
+    client.stop();
+    settings.setValue("lsp/restartAfterTimeouts", 0);
+    client.resetRetryBudget();
+    if (!open())
+        return 223;
+    client.request("test/crash", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait([&] {
+            return client.health().value("restartPending").toBool();
+        }))
+        return 224;
+    client.stop();
+    pump(1300);
+    if (client.running() || client.health().value("restartPending").toBool())
+        return 225;
+    // Failed executables must report an error state, not remain 'Starting'.
+    client.resetRetryBudget();
+    client.start(folder.filePath("missing-server.exe"), {}, folder.path());
+    if (!wait([&] {
+            return client.lastState != "Starting";
+        }))
+        return 226;
+    settings.setValue("lsp/autoRestart", false);
+    client.stop();
     return 0;
 }

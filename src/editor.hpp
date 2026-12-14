@@ -339,63 +339,76 @@ public:
     }
 
     void presentCompletions(const QStringList &server = {}) {
-        if (!hasFocus() || isReadOnly() || textCursor().hasSelection()) return;
+        if (!hasFocus() || isReadOnly() || textCursor().hasSelection())
+            return;
         const auto prefix = completionPrefix();
         const QSettings options;
-        auto words = completionOption("server",editorLanguage,true).toBool()?server:QStringList();
-        QHash<QString,QString> origins;for(const auto &w:words)origins.insert(w,tr("Language Server"));
-        const auto append=[&](const QStringList &items,const QString &origin){for(const auto &w:items){words.append(w);if(!origins.contains(w))origins.insert(w,origin);}};
+        const bool serverEnabled = completionOption("server", editorLanguage, true).toBool();
+        const bool showSources = completionOption("showSources", editorLanguage, false).toBool();
         activeSnippetBodies.clear();
-        if (snippetSuggestions && options.value("editor/snippetSuggestions", true).toBool()&&completionOption("snippets",editorLanguage,true).toBool()) {
+        if (snippetSuggestions && options.value("editor/snippetSuggestions", true).toBool() &&
+            completionOption("snippets", editorLanguage, true).toBool())
             activeSnippetBodies = snippetSuggestions(this);
-            append(activeSnippetBodies.keys(),tr("Snippet"));
-        }
+        QSet<QString> snippets;
+        for (auto i = activeSnippetBodies.cbegin(); i != activeSnippetBodies.cend(); ++i)
+            snippets.insert(i.key());
+        CompletionCandidates candidates(prefix, completionLimit(editorLanguage), showSources, snippets);
+        if (serverEnabled)
+            candidates.append(server, tr("Language Server"));
+        if (!candidates.full())
+            candidates.append(activeSnippetBodies.keys(), tr("Snippet"));
         const auto cursor = textCursor();
         const auto left = cursor.block().text().left(cursor.positionInBlock() - prefix.size());
         const bool member = left.endsWith('.') || left.endsWith("->") || left.endsWith("::");
         if (!member && !prefix.isEmpty()) {
-            if (options.value("editor/keywordCompletion", true).toBool()&&completionOption("keywords",editorLanguage,true).toBool()) append(Syntax::keywords(editorLanguage),tr("Keyword"));
-            if (options.value("editor/wordCompletion", true).toBool()&&completionOption("document",editorLanguage,true).toBool()) {
+            if (!candidates.full() && options.value("editor/keywordCompletion", true).toBool() &&
+                completionOption("keywords", editorLanguage, true).toBool())
+                candidates.append(Syntax::keywords(editorLanguage), tr("Keyword"));
+            if (!candidates.full() && options.value("editor/wordCompletion", true).toBool() &&
+                completionOption("document", editorLanguage, true).toBool()) {
                 static const QRegularExpression identifier(R"([\p{L}_][\p{L}\p{N}_]*)");
                 const int start = qMax(0, cursor.position() - 4096);
                 QTextCursor nearby(document());
                 nearby.setPosition(start);
                 nearby.setPosition(qMin(document()->characterCount() - 1, cursor.position() + 2048),
-                    QTextCursor::KeepAnchor);
+                                   QTextCursor::KeepAnchor);
                 const auto text = nearby.selectedText();
                 auto matches = identifier.globalMatch(text);
-                while (matches.hasNext()) append({matches.next().captured()},tr("Document"));
+                while (!candidates.full() && matches.hasNext())
+                    candidates.add(matches.next().captured(), tr("Document"));
             }
-            if (workspaceCompletions&&completionOption("workspace",editorLanguage,true).toBool()) append(workspaceCompletions(editorLanguage),tr("Workspace"));
+            if (!candidates.full() && workspaceCompletions &&
+                completionOption("workspace", editorLanguage, true).toBool())
+                candidates.append(workspaceCompletions(editorLanguage), tr("Workspace"));
         }
-        const int maximumResults = completionLimit(editorLanguage);
-        const bool showSources = completionOption("showSources",editorLanguage,false).toBool();
-        QStringList matched;
-        QSet<QString> seen;
-        for (const auto &word : words) {
-            if ((word == prefix && !activeSnippetBodies.contains(word)) || !word.startsWith(prefix, Qt::CaseInsensitive) || seen.contains(word)) continue;
-            seen.insert(word);
-            matched.append(word);
-            if (matched.size() >= maximumResults) break;
-        }
-        words = matched;
+        const auto &words = candidates.words;
         suggestions.clear();
         for (const auto &word : words) {
-            const auto item = completionItems.value(word);
-            const auto label = activeSnippetBodies.contains(word) ? word + "  ·  Snippet" : item.value("label").toString().trimmed();
+            const auto item = serverEnabled ? completionItems.value(word) : QJsonObject{};
+            const auto label = activeSnippetBodies.contains(word) ? word + "  ·  Snippet"
+                                                                  : item.value("label").toString().trimmed();
             const auto detail = item.value("detail").toString().trimmed();
             auto *row = new QStandardItem(label.isEmpty() ? word : label);
             if (!detail.isEmpty() && !row->text().contains(detail) && !detail.contains('\n'))
                 row->setText(row->text() + "  ·  " + detail);
-            if(showSources)row->setText(row->text()+"  ["+origins.value(word)+"]");
+            if (showSources)
+                row->setText(
+                    row->text() + "  [" +
+                    (activeSnippetBodies.contains(word) ? tr("Snippet") : candidates.origins.value(word)) +
+                    "]");
             row->setIcon(codeIcon(this, item.value("kind").toInt(), true));
             row->setData(word, Qt::UserRole + 1);
-            row->setData(activeSnippetBodies.contains(word) ? "~~~\n" + activeSnippetBodies.value(word) + "\n~~~"
-                : (detail + "\n\n" + lspText(item.value("documentation"))).trimmed(), Qt::UserRole + 2);
+            row->setData(activeSnippetBodies.contains(word)
+                             ? "~~~\n" + activeSnippetBodies.value(word) + "\n~~~"
+                             : (detail + "\n\n" + lspText(item.value("documentation"))).trimmed(),
+                         Qt::UserRole + 2);
             suggestions.appendRow(row);
         }
         completion.setCompletionPrefix(prefix);
-        if (!completion.completionCount()) { completion.popup()->hide(); return; }
+        if (!completion.completionCount()) {
+            completion.popup()->hide();
+            return;
+        }
         auto rect = cursorRect();
         const auto *availableScreen = screen();
         rect.setWidth(qMin(620, availableScreen ? availableScreen->availableGeometry().width() * 55 / 100 : 620));

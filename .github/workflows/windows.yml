@@ -21,6 +21,10 @@ jobs:
         run: cmake --build build --config Release --target MyEdCrashProbe --parallel
       - name: Verify crash exception context before full build
         run: ctest --test-dir build -C Release --output-on-failure -R "^crash_context_smoke$"
+      - name: Build isolated language-server regression
+        run: cmake --build build --config Release --target MyEdLspProbe --parallel
+      - name: Verify recovery and completion policy before full build
+        run: ctest --test-dir build -C Release --output-on-failure -R "^lsp_resilience_probe$"
       - id: compile
         run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure

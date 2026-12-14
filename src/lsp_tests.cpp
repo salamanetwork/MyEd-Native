@@ -42,6 +42,7 @@ int runMockLanguageServer(const QString &name) {
             }
             continue;
         }
+        if (method == "test/crash") return 9;
         if (method == "test/noReply") continue;
         QJsonValue result;
         if (method == "initialize") {

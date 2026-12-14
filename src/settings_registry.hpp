@@ -23,6 +23,9 @@ inline QList<SettingSpec> settingSpecs() {
         {"lsp/metrics", true, "Keep up to 200 response timings per server; no source text"},
         {"lsp/autoRestart", false, "Automatically restart unexpectedly stopped servers"},
         {"lsp/restartLimit", 2, "Automatic restart limit 0–5"},
+        {"lsp/restartAfterTimeouts", 0,
+         "Restart a stalled server after 1–10 consecutive request timeouts; 0 disables; autoRestart also "
+         "required"},
         {"lsp/requestTimeoutMs", 15000, "Request timeout 1000–60000 ms"},
         {"lsp/initializeTimeoutMs", 15000, "Initialization timeout 1000–60000 ms"},
         {"diagnostics/trackUncleanExit", true, "Track unclean shutdowns without storing source text"},
@@ -176,6 +179,7 @@ inline bool parseSettings(const QJsonObject &document, QVariantMap &result, QStr
                                                         {"completion/delayMs", {0, 1000}},
                                                         {"completion/resultLimit", {20, 500}},
                                                         {"lsp/restartLimit", {0, 5}},
+                                                        {"lsp/restartAfterTimeouts", {0, 10}},
                                                         {"lsp/requestTimeoutMs", {1000, 60000}},
                                                         {"lsp/initializeTimeoutMs", {1000, 60000}},
                                                         {"explorer/sortColumn", {0, 3}},

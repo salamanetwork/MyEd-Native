@@ -70,6 +70,7 @@ inline QStringList languageServerPaths() {
 class OutlineClient : public QObject {
   public:
     explicit OutlineClient(QObject *parent) : QObject(parent) {
+        requestClock.start();
         connect(&process, &QProcess::readyReadStandardOutput, this, [this] {
             read();
         });
@@ -109,8 +110,11 @@ class OutlineClient : public QObject {
         });
         connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             log("process error", process.errorString());
-            if (!stopping && error == QProcess::FailedToStart)
-                status(process.errorString() + "\n" + logPath());
+            if (!stopping && error == QProcess::FailedToStart) {
+                lastState = process.errorString();
+                status(lastState + "\n" + logPath());
+                scheduleRecovery(false);
+            }
         });
         connect(&process, &QProcess::finished, this, [this] {
             initializeTimeout.stop();
@@ -121,15 +125,7 @@ class OutlineClient : public QObject {
                 status(detail.isEmpty() ? tr("Language server stopped.")
                                         : tr("Language server stopped: %1").arg(detail));
                 lastState = detail.isEmpty() ? "Stopped unexpectedly" : detail;
-                if (QSettings().value("lsp/autoRestart", false).toBool() &&
-                    restartAttempts < qBound(0, QSettings().value("lsp/restartLimit", 2).toInt(), 5)) {
-                    ++restartAttempts;
-                    const auto token = ++restartGeneration;
-                    QTimer::singleShot(1000 * restartAttempts, this, [this, token] {
-                        if (token == restartGeneration && !stopping && !running())
-                            restart();
-                    });
-                }
+                scheduleRecovery(false);
             }
         });
         initializeTimeout.setSingleShot(true);
@@ -141,22 +137,33 @@ class OutlineClient : public QObject {
         });
         requestWatchdog.setInterval(1000);
         connect(&requestWatchdog, &QTimer::timeout, this, [this] {
-            const auto now = QDateTime::currentMSecsSinceEpoch();
+            const auto now = requestClock.elapsed();
+            const auto timeoutMs =
+                qBound(1000, QSettings().value("lsp/requestTimeoutMs", 15000).toInt(), 60000);
             for (int id : generic.keys())
-                if (generic.contains(id) && now - generic.value(id).started >
-                    qBound(1000, QSettings().value("lsp/requestTimeoutMs", 15000).toInt(), 60000)) {
+                if (generic.contains(id) && now - generic.value(id).started > timeoutMs) {
                     auto query = generic.take(id);
                     ++timeoutCount;
+                    if (!query.documentBound || (query.uri == currentUri && query.revision == revision))
+                        ++consecutiveTimeouts;
                     measured.remove(id);
                     send("$/cancelRequest", {{"id", id}});
                     query.callback(
                         {{"error", QJsonObject{{"message", "Language server request timed out."}}}});
                 }
             for (int id : measured.keys())
-                if (now - measured.value(id).started >
-                        qBound(1000, QSettings().value("lsp/requestTimeoutMs", 15000).toInt(), 60000) &&
-                    id != 1) {
+                if (now - measured.value(id).started > timeoutMs && id != 1) {
+                    const bool relevant =
+                        (completionRevision.contains(id) && completionRevision.value(id).first == revision) ||
+                        (hoverRevision.contains(id) && hoverRevision.value(id).first == revision) ||
+                        (signatureRevision.contains(id) && signatureRevision.value(id).first == revision) ||
+                        (requestRevision.contains(id) && requestRevision.value(id) == revision) ||
+                        (definitionRevision.contains(id) && definitionRevision.value(id) == revision) ||
+                        (referencesId == id && referencesRevision == revision) ||
+                        (renameId == id && renameRevision == revision);
                     ++timeoutCount;
+                    if (relevant)
+                        ++consecutiveTimeouts;
                     measured.remove(id);
                     completionRevision.remove(id);
                     hoverRevision.remove(id);
@@ -169,6 +176,9 @@ class OutlineClient : public QObject {
                         renameId = -1;
                     send("$/cancelRequest", {{"id", id}});
                 }
+            const int threshold = qBound(0, QSettings().value("lsp/restartAfterTimeouts", 0).toInt(), 10);
+            if (ready && threshold > 0 && consecutiveTimeouts >= threshold)
+                scheduleRecovery(true);
         });
         requestWatchdog.start();
         debounce.setSingleShot(true);
@@ -186,6 +196,7 @@ class OutlineClient : public QObject {
         lastProgram = program;
         lastArguments = arguments;
         lastState = "Starting";
+        consecutiveTimeouts = 0;
         capabilities = {};
         root = directory;
         log("start", program + " " + arguments.join(' '));
@@ -236,6 +247,8 @@ class OutlineClient : public QObject {
     void stop() {
         stopping = true;
         ++restartGeneration;
+        retryScheduled = false;
+        retryReason.clear();
         initializeTimeout.stop();
         generic.clear();
         measured.clear();
@@ -291,11 +304,19 @@ class OutlineClient : public QObject {
         wantedCompletion = {};
     }
     QJsonObject health() const {
-        return {{"profile", profileKey},      {"state", lastState},
-                {"pid", double(processId())}, {"ready", ready},
-                {"pending", measured.size()}, {"retries", restartAttempts},
-                {"timeouts", timeoutCount},   {"canceledCompletions", canceledCompletions},
-                {"samples", responseSamples}, {"capabilities", capabilities}};
+        return {{"profile", profileKey},
+                {"state", lastState},
+                {"pid", double(processId())},
+                {"ready", ready},
+                {"pending", measured.size()},
+                {"retries", restartAttempts},
+                {"timeouts", timeoutCount},
+                {"canceledCompletions", canceledCompletions},
+                {"samples", responseSamples},
+                {"capabilities", capabilities},
+                {"restartPending", retryScheduled},
+                {"recoveryReason", retryReason},
+                {"consecutiveTimeouts", consecutiveTimeouts}};
     }
     QString profileKey;
     QString lastState = "Not started";
@@ -310,6 +331,7 @@ class OutlineClient : public QObject {
         const auto file = QUrl(currentUri).toLocalFile(), kind = language, text = source;
         const auto program = lastProgram, directory = root;
         const auto args = lastArguments;
+        cancelGeneric("Language server is restarting.");
         start(program, args, directory);
         update(file, kind, text);
     }
@@ -330,8 +352,8 @@ class OutlineClient : public QObject {
             synchronize(false);
         }
         const int id = ++requestId;
-        generic.insert(id, {currentUri, revision, QDateTime::currentMSecsSinceEpoch(), documentBound,
-                            std::move(callback)});
+        generic.insert(id,
+                       {currentUri, revision, requestClock.elapsed(), documentBound, std::move(callback)});
         send(method, params, id);
         return id;
     }
@@ -374,7 +396,7 @@ class OutlineClient : public QObject {
             synchronize();
         }
         if (definitionRevision.size() >= 64)
-            definitionRevision.clear();
+            cancelTracked(definitionRevision);
         definitionRevision.insert(++requestId, revision);
         if (fallback && !declaration)
             fallbackDefinition = {requestId, line, column};
@@ -421,7 +443,7 @@ class OutlineClient : public QObject {
         if (debounce.isActive())
             synchronize(false);
         if (hoverRevision.size() >= 32)
-            hoverRevision.clear();
+            cancelTracked(hoverRevision);
         hoverRevision.insert(++requestId, {revision, sequence});
         send("textDocument/hover",
              {{"textDocument", QJsonObject{{"uri", currentUri}}},
@@ -463,7 +485,7 @@ class OutlineClient : public QObject {
         if (debounce.isActive())
             synchronize(false);
         if (signatureRevision.size() >= 32)
-            signatureRevision.clear();
+            cancelTracked(signatureRevision);
         signatureRevision.insert(++requestId, {revision, sequence});
         send("textDocument/signatureHelp",
              {{"textDocument", QJsonObject{{"uri", currentUri}}},
@@ -514,6 +536,39 @@ class OutlineClient : public QObject {
         std::function<void(const QJsonObject &)> callback;
     };
     QHash<int, Query> generic;
+    QElapsedTimer requestClock;
+    bool retryScheduled = false;
+    QString retryReason;
+    int consecutiveTimeouts = 0;
+    void scheduleRecovery(bool stalled) {
+        QSettings settings;
+        if (stopping || retryScheduled || !settings.value("lsp/autoRestart", false).toBool() ||
+            restartAttempts >= qBound(0, settings.value("lsp/restartLimit", 2).toInt(), 5))
+            return;
+        ++restartAttempts;
+        retryScheduled = true;
+        retryReason = stalled ? "Repeated request timeouts" : "Server stopped or failed to start";
+        const auto token = ++restartGeneration;
+        QTimer::singleShot(1000 * restartAttempts, this, [this, token, stalled] {
+            if (token != restartGeneration || stopping)
+                return;
+            retryScheduled = false;
+            retryReason.clear();
+            const int threshold = qBound(0, QSettings().value("lsp/restartAfterTimeouts", 0).toInt(), 10);
+            if (!QSettings().value("lsp/autoRestart", false).toBool() ||
+                restartAttempts > qBound(0, QSettings().value("lsp/restartLimit", 2).toInt(), 5) ||
+                (stalled && (threshold == 0 || consecutiveTimeouts < threshold)))
+                return;
+            restart();
+        });
+    }
+    template <typename Map> void cancelTracked(Map &queries) {
+        for (const auto id : queries.keys()) {
+            measured.remove(id);
+            send("$/cancelRequest", {{"id", id}});
+        }
+        queries.clear();
+    }
     struct Measurement {
         QString method;
         qint64 started;
@@ -554,7 +609,7 @@ class OutlineClient : public QObject {
             message.insert("params", params);
         if (id) {
             message.insert("id", id);
-            measured.insert(id, {method, QDateTime::currentMSecsSinceEpoch()});
+            measured.insert(id, {method, requestClock.elapsed()});
             if (measured.size() > 256)
                 measured.erase(measured.begin());
         }
@@ -596,9 +651,7 @@ class OutlineClient : public QObject {
             symbols(symbolCache.value(openUri));
             return;
         }
-        for (const auto id : requestRevision.keys())
-            send("$/cancelRequest", {{"id", id}});
-        requestRevision.clear();
+        cancelTracked(requestRevision);
         requestRevision.insert(++requestId, revision);
         send("textDocument/documentSymbol", {{"textDocument", QJsonObject{{"uri", openUri}}}}, requestId);
     }
@@ -643,7 +696,8 @@ class OutlineClient : public QObject {
         const auto method = response.value("method").toString();
         if (method.isEmpty() && id.isDouble() && measured.contains(id.toInt())) {
             const auto m = measured.take(id.toInt());
-            lastLatency = QDateTime::currentMSecsSinceEpoch() - m.started;
+            lastLatency = requestClock.elapsed() - m.started;
+            consecutiveTimeouts = 0;
             if (QSettings().value("lsp/metrics", true).toBool()) {
                 responseSamples.append(QJsonObject{{"method", m.method},
                                                    {"ms", double(lastLatency)},
