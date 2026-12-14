@@ -15,6 +15,8 @@ struct CrashSignal {
     DWORD threadId;
     EXCEPTION_RECORD record;
     CONTEXT context;
+    EXCEPTION_POINTERS pointers;
+    ULONG_PTR remotePointers;
 };
 HANDLE crashEvent = nullptr, completedEvent = nullptr, mapping = nullptr;
 CrashSignal *signalData = nullptr;
@@ -27,6 +29,8 @@ LONG WINAPI captureUnhandled(EXCEPTION_POINTERS *exception) {
     signalData->context = *exception->ContextRecord;
     // Fixed-size snapshot contains only base context fields, not variable XSTATE buffers.
     signalData->context.ContextFlags &= CONTEXT_ALL;
+    signalData->pointers = {&signalData->record, &signalData->context};
+    signalData->remotePointers = reinterpret_cast<ULONG_PTR>(&signalData->pointers);
     MemoryBarrier();
     SetEvent(crashEvent);
     WaitForSingleObject(completedEvent, 5000);
@@ -78,8 +82,7 @@ int crashWatch(const QStringList &args) {
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         EXCEPTION_RECORD record = data->record;
         CONTEXT context = data->context;
-        EXCEPTION_POINTERS pointers{&record, &context};
-        MINIDUMP_EXCEPTION_INFORMATION exception{data->threadId, &pointers, FALSE};
+        MINIDUMP_EXCEPTION_INFORMATION exception{data->threadId, reinterpret_cast<EXCEPTION_POINTERS *>(data->remotePointers), TRUE};
         bool written = false;
         DWORD failure = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
         QElapsedTimer retryClock;
