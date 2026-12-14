@@ -43,4 +43,4 @@ Per-language completion controls, a live server health dashboard, project-specif
 
 ### Responsiveness and recovery 0.8.3
 
-Bounded completion candidate collection, optional stalled-server recovery, cancellation-aware retry scheduling and monotonic request timing. See [usage, defaults and limits](docs/RESILIENCE_0_8_3_AR.md). Windows validation pending for this batch.
+Bounded completion candidate collection, optional stalled-server recovery, cancellation-aware retry scheduling and monotonic request timing. See [usage, defaults and limits](docs/RESILIENCE_0_8_3_AR.md). Windows x64 build, 8/8 CTest suites, five additional stability runs, installation integrity and setup packaging passed in [run 49199895260](https://github.com/salamanetwork/MyEd-Native/actions/runs/49199895260) for source `dd30a03add19f3e24ff5824db9b153c0fdd1d44d`. Interactive testing on real language servers remains pending.
