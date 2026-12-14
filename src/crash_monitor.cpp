@@ -25,6 +25,8 @@ LONG WINAPI captureUnhandled(EXCEPTION_POINTERS *exception) {
     signalData->record = *exception->ExceptionRecord;
     signalData->record.ExceptionRecord = nullptr; // Do not follow a remote chained-record pointer.
     signalData->context = *exception->ContextRecord;
+    // Fixed-size snapshot contains only base context fields, not variable XSTATE buffers.
+    signalData->context.ContextFlags &= CONTEXT_ALL;
     MemoryBarrier();
     SetEvent(crashEvent);
     WaitForSingleObject(completedEvent, 5000);
@@ -103,7 +105,7 @@ int crashWatch(const QStringList &args) {
         if (file != INVALID_HANDLE_VALUE)
             CloseHandle(file);
         if (!written) {
-            report("Writing minidump", failure);
+            report(QString("Writing minidump (context flags %1, context bytes %2, exception %3)").arg(context.ContextFlags, 0, 16).arg(sizeof(CONTEXT)).arg(record.ExceptionCode, 0, 16), failure);
             QFile::remove(args[4]);
             result = 4;
         }
