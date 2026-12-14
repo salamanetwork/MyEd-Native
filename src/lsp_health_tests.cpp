@@ -209,6 +209,38 @@ int verifyLspHealth(QApplication &app) {
     pump(1300);
     if (client.running() || client.health().value("restartPending").toBool())
         return 225;
+    // A response followed by a crash during stalled-recovery backoff still requires recovery.
+    settings.setValue("lsp/restartAfterTimeouts", 1);
+    client.resetRetryBudget();
+    if (!open())
+        return 230;
+    const auto beforeCrash = client.processId();
+    client.request("test/noReply", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait(
+            [&] {
+                return client.health().value("restartPending").toBool();
+            },
+            4000))
+        return 231;
+    bool answered = false;
+    client.request(
+        "test/barrier", {}, "",
+        [&](const QJsonObject &reply) {
+            answered = reply.contains("result");
+        },
+        false);
+    if (!wait([&] {
+            return answered;
+        }))
+        return 232;
+    client.request("test/crash", {}, "", [](const QJsonObject &) {}, false);
+    if (!wait(
+            [&] {
+                return client.initialized() && client.processId() != beforeCrash;
+            },
+            6000))
+        return 233;
+    client.stop();
     // Failed executables must report an error state, not remain 'Starting'.
     client.resetRetryBudget();
     client.start(folder.filePath("missing-server.exe"), {}, folder.path());

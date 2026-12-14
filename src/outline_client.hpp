@@ -557,7 +557,7 @@ class OutlineClient : public QObject {
             const int threshold = qBound(0, QSettings().value("lsp/restartAfterTimeouts", 0).toInt(), 10);
             if (!QSettings().value("lsp/autoRestart", false).toBool() ||
                 restartAttempts > qBound(0, QSettings().value("lsp/restartLimit", 2).toInt(), 5) ||
-                (stalled && (threshold == 0 || consecutiveTimeouts < threshold)))
+                (stalled && running() && (threshold == 0 || consecutiveTimeouts < threshold)))
                 return;
             restart();
         });
