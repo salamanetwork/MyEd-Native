@@ -167,7 +167,7 @@ void Window::namedSession(bool save) {
 }
 
 void Window::closeFolder() {
-        for(int i=0;i<projects.size();++i)if(projects[i].file.isEmpty()&&projects[i].root==standaloneFolder){
+        for(int i=0;i<projects.size();++i)if(i==projectsView.currentRow()&&projects[i].file.isEmpty()&&projects[i].root==standaloneFolder){
             {const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);}closeProject();return;
         }
         standaloneFolder.clear();

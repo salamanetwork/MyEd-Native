@@ -794,6 +794,9 @@ bool Window::verifyHierarchy(QApplication &app) {
     bool valid = projects.size() == 2 && projects[0].file.isEmpty() &&
                  projects[0].folders.contains(dir.filePath("extra")) && projects[1].folders.isEmpty() &&
                  !QFileInfo::exists(dir.filePath("one/project.edx"));
+    openFolderContext(dir.filePath("two"), 1, 0);
+    closeFolder();
+    valid = valid && projects.size() == 2 && projects[1].root == dir.filePath("two");
     closeWorkspace();
     valid = valid && projects.isEmpty() && workspaceRoots.isEmpty() &&
             projectHierarchy.topLevelItemCount() == 0 && workspaceHierarchy.topLevelItemCount() == 0;
