@@ -561,18 +561,27 @@ void Window::showProperties(const QString &path, const QString &kind, int projec
     propertiesPath = path;
     propertiesKind = kind;
     propertiesProject = project;
+    propertiesProjectRoot = project >= 0 && project < projects.size() ? projects[project].root : QString();
     refreshProperties();
 }
 void Window::refreshProperties() {
     if (!propertiesDock)
         return;
     const QFileInfo info(propertiesPath);
-    int row = propertiesProject;
+    int row = -1;
+    for (int i = 0; i < projects.size(); ++i)
+        if (!propertiesProjectRoot.isEmpty() && projects[i].root == propertiesProjectRoot) {
+            row = i;
+            break;
+        }
+    if (propertiesPath.isEmpty() && propertiesKind == "File")
+        row = projectsView.currentRow();
     if (row < 0 || row >= projects.size()) {
         row = -1;
         const auto root = rootForFile(propertiesPath);
         for (int i = 0; i < projects.size(); ++i)
-            if (projects[i].root == root || projects[i].folders.contains(root)) {
+            if (projects[i].root == root || projects[i].folders.contains(root) ||
+                (!propertiesPath.isEmpty() && projects[i].file == propertiesPath)) {
                 row = i;
                 break;
             }
@@ -583,7 +592,7 @@ void Window::refreshProperties() {
         auto *item = new QTreeWidgetItem(&propertiesView, {name, value});
         item->setToolTip(1, value);
     };
-    add(tr("Name"), info.fileName());
+    add(tr("Name"), propertiesPath.isEmpty() && propertiesKind == "File" ? tr("Untitled") : info.fileName());
     add(tr("Kind"), propertiesKind);
     add(tr("Path"), propertiesPath);
     add(tr("Workspace"), workspace.isEmpty() ? tr("Temporary Workspace") : workspace);
@@ -604,7 +613,7 @@ void Window::refreshProperties() {
         add(tr("Language"), Document::detect(propertiesPath));
     for (int i = 0; i < tabs.count(); ++i) {
         auto *doc = static_cast<Document *>(tabs.widget(i));
-        if (doc->path != propertiesPath || propertiesPath.isEmpty())
+        if (doc->path != propertiesPath || (propertiesPath.isEmpty() && doc != current()))
             continue;
         add(tr("Lines (buffer)"), QString::number(doc->source->document()->blockCount()));
         add(tr("Characters (buffer)"),
@@ -685,6 +694,16 @@ bool Window::verifyHierarchy(QApplication &app) {
     }
     showProperties(file.fileName(), "File", 0);
     valid = valid && propertiesView.topLevelItemCount() > 5;
+    const auto ownerName = projects[0].name;
+    projects.swapItemsAt(0, 1);
+    setProjects(projects, 0);
+    bool ownerMatches = false;
+    for (int i = 0; i < propertiesView.topLevelItemCount(); ++i) {
+        const auto *item = propertiesView.topLevelItem(i);
+        if (item->text(0) == tr("Project") && item->text(1) == ownerName)
+            ownerMatches = true;
+    }
+    valid = valid && ownerMatches;
     if (!valid)
         std::fprintf(stderr, "Hierarchy regression failed: projects=%d tree=%d found=%d properties=%d\n",
                      int(projects.size()), projectHierarchy.topLevelItemCount(), int(found),

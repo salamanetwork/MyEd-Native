@@ -80,7 +80,7 @@ private:
     QDockWidget *propertiesDock = nullptr;
     QLabel *folderContextLabel = nullptr;
     QTimer propertiesTimer;
-    QString hierarchyStamp, propertiesPath, propertiesKind;
+    QString hierarchyStamp, propertiesPath, propertiesKind, propertiesProjectRoot;
     QSet<QString> hierarchyLoaded;
     QHash<QString, quint64> hierarchyJobs;
     quint64 hierarchyJobSerial = 0;
