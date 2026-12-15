@@ -25,10 +25,13 @@
 #include <cstdio>
 
 namespace {
-constexpr int PathRole = Qt::UserRole, KindRole = Qt::UserRole + 1, ProjectRole = Qt::UserRole + 2;
+constexpr int PathRole = Qt::UserRole, KindRole = Qt::UserRole + 1, ProjectRole = Qt::UserRole + 2,
+              NodeRole = Qt::UserRole + 3;
 QTreeWidgetItem *node(QTreeWidgetItem *parent, const QString &name, const QString &path, const QString &kind,
                       int project) {
+    static quint64 nextNode = 0;
     auto *item = new QTreeWidgetItem(parent, {name});
+    item->setData(0, NodeRole, QVariant::fromValue(qulonglong(++nextNode)));
     item->setData(0, PathRole, path);
     item->setData(0, KindRole, kind);
     item->setData(0, ProjectRole, project);
@@ -45,6 +48,9 @@ QTreeWidgetItem *node(QTreeWidgetItem *parent, const QString &name, const QStrin
     return item;
 }
 QString identity(QTreeWidgetItem *item) {
+    return QString::number(item->data(0, NodeRole).toULongLong());
+}
+QString expansionKey(QTreeWidgetItem *item) {
     return QString::number(item->data(0, ProjectRole).toInt()) + "|" + item->data(0, KindRole).toString() +
            "|" + item->data(0, PathRole).toString() + "|" + item->text(0);
 }
@@ -497,7 +503,7 @@ void Window::rebuildHierarchy() {
         QSet<QString> expanded;
         for (QTreeWidgetItemIterator it(view); *it; ++it)
             if ((*it)->isExpanded())
-                expanded.insert(identity(*it));
+                expanded.insert(expansionKey(*it));
         const QSignalBlocker block(view);
         view->clear();
         QTreeWidgetItem *parent = view->invisibleRootItem();
@@ -548,7 +554,7 @@ void Window::rebuildHierarchy() {
         }
         // Restore already explored descendants without recursively reading the filesystem.
         for (QTreeWidgetItemIterator it(view); *it; ++it)
-            if (expanded.contains(identity(*it))) {
+            if (expanded.contains(expansionKey(*it))) {
                 (*it)->setExpanded(true);
                 if ((*it)->data(0, KindRole).toString() == "Folder")
                     populateHierarchyFolder(*it);
@@ -789,6 +795,28 @@ bool Window::verifyHierarchy(QApplication &app) {
         projectHierarchy.itemClicked(projectHierarchy.topLevelItem(1), 0);
         valid = valid && activeRoot == projects[1].root;
     }
+    projects[0].folders.append(dir.filePath("one/sub"));
+    updateContext();
+    QElapsedTimer duplicates;
+    duplicates.start();
+    int copies = 0;
+    while (duplicates.elapsed() < 5000) {
+        app.processEvents(QEventLoop::AllEvents, 20);
+        copies = 0;
+        for (QTreeWidgetItemIterator it(&projectHierarchy); *it; ++it) {
+            if ((*it)->data(0, PathRole).toString() == dir.filePath("one/sub")) {
+                (*it)->setExpanded(true);
+                populateHierarchyFolder(*it);
+            }
+            if ((*it)->data(0, PathRole).toString() == file.fileName() && (*it)->parent() &&
+                (*it)->parent()->data(0, KindRole).toString() == "Folder")
+                ++copies;
+        }
+        if (copies >= 2)
+            break;
+        QThread::msleep(5);
+    }
+    valid = valid && copies == 2;
     showProperties(file.fileName(), "File", 0);
     valid = valid && propertiesView.topLevelItemCount() > 5;
     const auto ownerName = projects[0].name;
