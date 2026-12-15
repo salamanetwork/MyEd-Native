@@ -167,6 +167,7 @@ Window::Window() : outline(this) {
             if (pinnedSplit && current() && current() != pinnedSplit && !current()->splitTarget())
                 current()->splitCode(Qt::Horizontal, pinnedSplit);
 
+            if(current()) showProperties(current()->path, "File");
             syncConsole();
             updateTitle();
             updateEditorStatus();
@@ -182,14 +183,19 @@ Window::Window() : outline(this) {
         connect(&tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
             if (!model.isDir(index)) openFile(model.filePath(index));
         });
-        auto *folders = dock(tr("File Explorer"), &tree, Qt::RightDockWidgetArea);
+        auto *filePanel = new QWidget(this);
+        auto *fileLayout = new QVBoxLayout(filePanel); fileLayout->setContentsMargins(0,0,0,0);
+        folderContextLabel = new QLabel(filePanel); folderContextLabel->setWordWrap(true); folderContextLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        fileLayout->addWidget(folderContextLabel); fileLayout->addWidget(&tree);
+        auto *folders = dock(tr("File Explorer"), filePanel, Qt::RightDockWidgetArea);
         folders->setObjectName("Files");
         folderDock = folders;
-        auto *projectsDock = dock(tr("Project Explorer"), &projectsView, Qt::RightDockWidgetArea);
+        auto *projectsDock = dock(tr("Project Explorer"), &projectHierarchy, Qt::RightDockWidgetArea);
         projectsDock->setObjectName("Projects");
         symbols.setHeaderLabels({tr("Name"), tr("Kind")});
-        auto *workspaceDock = dock(tr("Workspace Explorer"), &workspaceView, Qt::RightDockWidgetArea);
+        auto *workspaceDock = dock(tr("Workspace Explorer"), &workspaceHierarchy, Qt::RightDockWidgetArea);
         workspaceDock->setObjectName("WorkspaceExplorer");
+        setupHierarchy();
         connect(&workspaceView, &QListWidget::itemActivated, this, [this](QListWidgetItem *entry) {
             const auto folder = entry->data(Qt::UserRole + 2).toString();
             if (!folder.isEmpty()) { standaloneFolder = folder; updateContext(); return; }
@@ -348,7 +354,7 @@ Window::Window() : outline(this) {
         auto *work = menuBar()->addMenu(tr("&Workspace"));
         work->addAction(tr("Open Folder…"), this, [this] {
             const auto path = QFileDialog::getExistingDirectory(this, tr("Open Folder"));
-            if (!path.isEmpty()) { if (!standaloneFolder.isEmpty() && !workspaceRoots.contains(standaloneFolder)) workspaceRoots.append(standaloneFolder); if (!workspaceRoots.contains(path)) workspaceRoots.append(path); standaloneFolder = path; updateContext(); folderDock->show(); }
+            if (!path.isEmpty()) openFolderContext(path);
         });
         work->addAction(tr("Reindex Project in Background"), this, [this] {
             indexRoot.clear();

@@ -28,7 +28,7 @@ class TestExplorer;
 class IndexProcess;
 struct DiskWatchState;
 
-struct Project { QString file; QString name; QString root; QStringList folders; };
+struct Project { QString file; QString name; QString root; QStringList folders; QJsonObject virtualFolders; };
 
 QIcon myEdFileIcon(const QString &path);
 
@@ -53,6 +53,7 @@ public:
     void closeProject();
 
     bool verifyContexts();
+    bool verifyHierarchy(QApplication &app);
     bool verifyWindowTools();
     bool verifyPanelPopups(QApplication &app);
     bool verifyRefinedUx(QApplication &app);
@@ -74,7 +75,25 @@ private:
     QPointer<Document> pinnedSplit;
     QTreeView tree;
     MyEdFileSystemModel model;
-    QListWidget projectsView, workspaceView, taskView;
+    QListWidget projectsView, workspaceView, taskView; // Compatibility selection models, not visible panels.
+    QTreeWidget projectHierarchy, workspaceHierarchy, propertiesView;
+    QDockWidget *propertiesDock = nullptr;
+    QLabel *folderContextLabel = nullptr;
+    QTimer propertiesTimer;
+    QString hierarchyStamp, propertiesPath, propertiesKind;
+    QSet<QString> hierarchyLoaded;
+    QHash<QString, quint64> hierarchyJobs;
+    quint64 hierarchyJobSerial = 0;
+    int propertiesProject = -1;
+    void materializeProject(int project);
+    void setupHierarchy();
+    void rebuildHierarchy();
+    void populateHierarchyFolder(QTreeWidgetItem *item);
+    void openFolderContext(const QString &path, int mode = -1, int project = -1);
+    void showProperties(const QString &path, const QString &kind = {}, int project = -1);
+    void refreshProperties();
+    QJsonArray temporaryProjectDefinitions(const QDir &anchor) const;
+    void restoreTemporaryProjects(const QJsonArray &definitions, const QDir &anchor);
     CommandConsole console;
     TerminalPanel terminal;
     QDockWidget *folderDock;

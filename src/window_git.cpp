@@ -451,8 +451,7 @@ void Window::showGit(const QString &initialOperation) {
                 if (!destination.isEmpty()) {
                     auto *window = new Window;
                     window->setAttribute(Qt::WA_DeleteOnClose);
-                    window->standaloneFolder = destination;
-                    window->updateContext();
+                    window->openFolderContext(destination,0);
                     window->show();
                 }
                 return;

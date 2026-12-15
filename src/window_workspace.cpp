@@ -60,6 +60,10 @@ void Window::restoreSession(bool manual) {
         const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
         if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
         if(workspaceRoots.isEmpty()){workspaceRoots=settings.value("workspace/roots").toStringList();if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}}
+        if(workspace.isEmpty())restoreTemporaryProjects(QJsonArray::fromVariantList(settings.value("workspace/temporaryProjects").toList()),QDir(QDir::rootPath()));
+        if(projects.isEmpty()){const auto roots=workspaceRoots;for(const auto &root:roots)openFolderContext(root,0);}
+        if(projects.isEmpty()&&QFileInfo(folder).isDir())openFolderContext(folder,0);
+        const auto activeProject=settings.value("activeProjectRoot").toString();for(int i=0;i<projects.size();++i)if(projects[i].root==activeProject){const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);break;}
         if(QFileInfo(folder).isDir())standaloneFolder=folder;
         updateContext();
         const auto sessionKey = QStringLiteral("editorSessions/%1")
@@ -127,9 +131,11 @@ void Window::namedSession(bool save) {
         state.insert("folder", standaloneFolder);
         state.insert("workspace", workspace);
         QStringList projectPaths;
-        for (const auto &project : projects) projectPaths.append(project.file);
+        for (const auto &project : projects) if(!project.file.isEmpty()) projectPaths.append(project.file);
         state.insert("projects", projectPaths);
+        state.insert("temporaryProjects",temporaryProjectDefinitions(QDir(QDir::rootPath())).toVariantList());
         state.insert("activeProjectRow", projectsView.currentRow());
+        state.insert("activeProjectRoot",projectsView.currentRow()>=0?projects.value(projectsView.currentRow()).root:QString());
         sessions.insert(name, state);
         settings.setValue("workspace/namedSessions", sessions);
         return;
@@ -151,8 +157,10 @@ void Window::namedSession(bool save) {
         }
         setProjects(restored, 0);
     }
+    if(workspace.isEmpty())restoreTemporaryProjects(QJsonArray::fromVariantList(state.value("temporaryProjects").toList()),QDir(QDir::rootPath()));
     const int row = state.value("activeProjectRow", -1).toInt();
     if (row >= 0 && row < projectsView.count()) projectsView.setCurrentRow(row);
+    for(int i=0;i<projects.size();++i)if(projects[i].root==state.value("activeProjectRoot").toString()){const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);break;}
     standaloneFolder=QFileInfo(folder).isDir()?folder:QString();
     updateContext();
     restoreEditors(state);
@@ -227,7 +235,10 @@ bool Window::loadWorkspace(const QString &path, bool report) {
         workspaceRoots.clear(); for(const auto &folder:data.value("folders").toArray()){const auto root=QFileInfo(anchor.absoluteFilePath(folder.toString())).canonicalFilePath();if(QFileInfo(root).isDir()&&!workspaceRoots.contains(root))workspaceRoots.append(root);}
         if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}
         workspace = path;
+        standaloneFolder.clear();
         setProjects(next, 0);
+        restoreTemporaryProjects(data.value("temporaryProjects").toArray(),anchor);
+        if(projects.isEmpty()){const auto roots=workspaceRoots;for(const auto &root:roots)openFolderContext(root,0);}
         return true;
     }
 
@@ -268,7 +279,7 @@ void Window::closeEvent(QCloseEvent *event) {
 
         const auto editors = captureEditors();
         QStringList projectPaths;
-        for (const auto &project : projects) projectPaths.append(project.file);
+        for (const auto &project : projects) if(!project.file.isEmpty()) projectPaths.append(project.file);
         for (int i = 0; i < tabs.count(); ++i) {
             auto *doc = static_cast<Document *>(tabs.widget(i));
             rememberEditorState(doc);
@@ -281,7 +292,9 @@ void Window::closeEvent(QCloseEvent *event) {
             settings.setValue("workspace", workspace);
             settings.setValue(sessionKey, editors);
             settings.setValue("projects", projectPaths);
+            settings.setValue("workspace/temporaryProjects",temporaryProjectDefinitions(QDir(QDir::rootPath())).toVariantList());
             settings.setValue("activeProjectRow", projectsView.currentRow());
+            settings.setValue("activeProjectRoot",projectsView.currentRow()>=0?projects.value(projectsView.currentRow()).root:QString());
             settings.setValue("workspace/roots",workspaceRoots);
         }
         }
@@ -386,10 +399,12 @@ void Window::saveProject() {
         const int row = projectsView.currentRow();
         if (row < 0 || row >= projects.size()) return;
         auto project = projects.at(row);
+        if(project.file.isEmpty()){materializeProject(row);return;}
         bool accepted;
         auto name = QInputDialog::getText(this, tr("Save project"), tr("Project name"),
                                         QLineEdit::Normal, project.name, &accepted).trimmed();
         if (!accepted || name.isEmpty()) return;
+        if(project.file.isEmpty()){projects[row].name=name;updateContext();return;}
         auto data = loadObject(project.file);
         if (data.isEmpty()) { problem(tr("Project definition is missing or invalid.")); return; }
         data.insert("name", name);
@@ -397,6 +412,7 @@ void Window::saveProject() {
             project.name = name;
             projects[row] = project;
             projectsView.item(row)->setText(name);
+            updateContext();
         }
     }
 
@@ -409,9 +425,10 @@ void Window::saveWorkspace(bool create) {
         auto data = loadObject(path);
         QJsonArray paths;
         const QDir anchor(QFileInfo(path).absolutePath());
-        for (const auto &project : projects) paths.append(anchor.relativeFilePath(project.file));
+        for (const auto &project : projects) if(!project.file.isEmpty()) paths.append(anchor.relativeFilePath(project.file));
         data.insert("schemaVersion", 1);
         data.insert("projects", paths);
+        data.insert("temporaryProjects", temporaryProjectDefinitions(anchor));
         QJsonArray folders;for(const auto &root:workspaceRoots)folders.append(anchor.relativeFilePath(root));data.insert("folders",folders);
         if (!data.contains("name")) data.insert("name", QFileInfo(path).completeBaseName());
         if (writeDefinition(path, data)) {
@@ -462,7 +479,7 @@ Project Window::readProject(const QString &path) {
             const auto folder = QFileInfo(definition.dir().absoluteFilePath(entry.toString())).canonicalFilePath();
             if (QFileInfo(folder).isDir() && folder != root.canonicalFilePath() && !folders.contains(folder)) folders.append(folder);
         }
-        return {definition.canonicalFilePath(), name, root.canonicalFilePath(), folders};
+        return {definition.canonicalFilePath(), name, root.canonicalFilePath(), folders, data.value("virtualFolders").toObject()};
     }
 
 void Window::setProjects(const QList<Project> &next, int row) {
@@ -521,6 +538,14 @@ void Window::updateContext() {
             }
         }
         if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}
+        rebuildHierarchy();
+        if(folderContextLabel) {
+            QString owner=tr("Temporary project");
+            for(const auto &project:projects)if(project.root==activeRoot || project.folders.contains(activeRoot)){owner=project.name;break;}
+            folderContextLabel->setText(tr("Project: %1\nFolder: %2").arg(owner,activeRoot.isEmpty()?tr("None"):activeRoot));
+            folderContextLabel->setToolTip(activeRoot);
+        }
+        refreshProperties();
         refreshTaskExplorer();
         syncConsole();
         statusBar()->showMessage(activeRoot);

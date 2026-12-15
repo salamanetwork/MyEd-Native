@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     if (app.arguments().contains("--mock-dap"))
         return runMockDebugAdapter();
     std::unique_ptr<QTemporaryDir> smokeSettings;
-    if (app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
+    if (app.arguments().contains("--smoke") || app.arguments().contains("--hierarchy-smoke") || app.arguments().contains("--panel-smoke") ||
         app.arguments().contains("--followup-smoke") || app.arguments().contains("--lsp-health-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"))) {
         smokeSettings = std::make_unique<QTemporaryDir>();
@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
         return Stability::crashFixture(app.arguments().value(app.arguments().indexOf("--crash-fixture") + 1),
                                        &app);
     const bool testing =
-        app.arguments().contains("--smoke") || app.arguments().contains("--panel-smoke") ||
+        app.arguments().contains("--smoke") || app.arguments().contains("--hierarchy-smoke") || app.arguments().contains("--panel-smoke") ||
         app.arguments().contains("--followup-smoke") || app.arguments().contains("--lsp-health-smoke") ||
         (app.arguments().contains("--stability-smoke") || app.arguments().contains("--performance-smoke"));
     if (!testing) {
@@ -123,6 +123,7 @@ int main(int argc, char **argv) {
     {
         Window window;
         Stability::startMonitor(&window);
+        if(app.arguments().contains("--hierarchy-smoke")) return window.verifyHierarchy(app)?0:244;
         if (app.arguments().contains("--performance-smoke"))
             return window.verifyPerformance(app) ? 0 : 223;
         if (app.arguments().contains("--panel-smoke"))

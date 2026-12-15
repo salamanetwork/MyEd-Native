@@ -28,8 +28,8 @@ void Window::addFolderToProject(const QString &path) {
     if (!QFileInfo(folder).isDir())
         return;
     auto project = projects[row];
-    if (folder == project.root || project.folders.contains(folder))
-        return;
+    if (folder == project.root || project.folders.contains(folder)) {standaloneFolder=folder;updateContext();return;}
+    if(project.file.isEmpty()) { project.folders.append(folder);projects[row]=project;standaloneFolder=folder;updateContext();return; }
     auto data = loadObject(project.file);
     if (data.isEmpty()) {
         problem(tr("Invalid project definition."));
@@ -175,27 +175,7 @@ void Window::setupExplorerActions() {
                     problem(tr("Could not move to trash. No permanent deletion was attempted."));
             });
         }
-        menu.addAction(tr("Properties"), this, [this, path] {
-            const QFileInfo file(path);
-            auto *dialog = new QDialog(this);
-            dialog->setAttribute(Qt::WA_DeleteOnClose);
-            dialog->setWindowTitle(tr("Properties"));
-            dialog->resize(620, 300);
-            auto *layout = new QVBoxLayout(dialog);
-            auto *text = new QPlainTextEdit(dialog);
-            text->setReadOnly(true);
-            text->setPlainText(tr("Name: %1\nPath: %2\nType: %3\nSize: %4 bytes\nReadable: %5\nWritable: %6")
-                                   .arg(file.fileName(), file.absoluteFilePath(),
-                                        file.isDir() ? tr("Folder") : file.suffix())
-                                   .arg(file.size())
-                                   .arg(file.isReadable())
-                                   .arg(file.isWritable()));
-            layout->addWidget(text);
-            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
-            layout->addWidget(buttons);
-            connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
-            dialog->show();
-        });
+        menu.addAction(tr("Properties"),this,[this,path]{showProperties(path,QFileInfo(path).isDir()?"Folder":"File");propertiesDock->show();propertiesDock->raise();});
         menu.exec(tree.viewport()->mapToGlobal(point));
     });
     projectsView.setContextMenuPolicy(Qt::CustomContextMenu);

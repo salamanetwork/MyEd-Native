@@ -151,11 +151,7 @@ void Window::addWorkspaceTools(QMenu *tools) {
         const auto path = QFileDialog::getExistingDirectory(this, tr("Add Root"));
         if (path.isEmpty() || workspaceRoots.contains(path))
             return;
-        workspaceRoots.append(path);
-        if (rootList)
-            rootList->addItem(path);
-        standaloneFolder = path;
-        updateContext();
+        openFolderContext(path,0);
     });
     menu->addAction(tr("Remove Selected Root"), this, [this] {
         if (!rootList || !rootList->currentItem())

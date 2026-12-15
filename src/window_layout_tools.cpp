@@ -39,7 +39,7 @@ bool Window::transferTab(Document *doc, Window *target) {
     if (!doc || target == this) return false;
     if (!target) {
         target = new Window; target->setAttribute(Qt::WA_DeleteOnClose);
-        if (!activeRoot.isEmpty()) { target->standaloneFolder = activeRoot; target->updateContext(); }
+        if (!activeRoot.isEmpty()) { target->openFolderContext(activeRoot,0); }
         target->show();
     }
     for (int i = 0; i < target->tabs.count(); ++i) if (!doc->path.isEmpty() && static_cast<Document *>(target->tabs.widget(i))->path == doc->path) {

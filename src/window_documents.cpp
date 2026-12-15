@@ -139,6 +139,8 @@ void Window::addDocument(const QString &path, const QString &text) {
             completionGeneration = editor->completionGeneration;
             outline.requestCompletions(cursor.blockNumber(), cursor.positionInBlock(), ++completionId);
         };
+        connect(doc->source, &QPlainTextEdit::textChanged, this, [this] { propertiesTimer.start(); });
+        connect(doc->source->document(), &QTextDocument::modificationChanged, this, [this,doc] { if(current()==doc && propertiesKind=="File")showProperties(doc->path,"File"); });
         connect(doc->source, &QPlainTextEdit::textChanged, this, [this, doc] {
             if (current() != doc || !doc->source->hasFocus()) return;
             QTimer::singleShot(0, doc, [this, doc] {
@@ -510,6 +512,17 @@ void Window::setMode(bool source, bool preview) {
     }
 
 Window::~Window() {
+    hierarchyJobs.clear();
+    propertiesTimer.stop();
+    QObject::disconnect(&model,nullptr,this,nullptr);
+    QObject::disconnect(&projectHierarchy,nullptr,this,nullptr);
+    QObject::disconnect(&workspaceHierarchy,nullptr,this,nullptr);
+    QObject::disconnect(&propertiesView,nullptr,this,nullptr);
+    QObject::disconnect(&projectsView,nullptr,this,nullptr);
+    QObject::disconnect(&workspaceView,nullptr,this,nullptr);
+    QObject::disconnect(tree.selectionModel(),nullptr,this,nullptr);
+    QObject::disconnect(&tabs,nullptr,this,nullptr);
+    for(int i=0;i<tabs.count();++i){auto *doc=static_cast<Document*>(tabs.widget(i));QObject::disconnect(doc->source,nullptr,this,nullptr);QObject::disconnect(doc->source->document(),nullptr,this,nullptr);}
     stopExtensions();
     if (indexCancel) indexCancel->store(true);
     delete indexService;indexService=nullptr;

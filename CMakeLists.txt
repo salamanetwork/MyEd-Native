@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MyEdNative VERSION 0.8.5 LANGUAGES C CXX)
+project(MyEdNative VERSION 0.8.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -67,6 +67,7 @@ qt_add_executable(MyEd WIN32 MACOSX_BUNDLE
   src/window_documents.cpp
   src/window_language.cpp
   src/window_search.cpp
+  src/window_hierarchy.cpp
   src/window_explorer.cpp
   src/window_workspace.cpp
 )
@@ -137,3 +138,6 @@ qt_add_executable(MyEdIndexProbe src/index_probe.cpp)
 target_link_libraries(MyEdIndexProbe PRIVATE Qt6::Core)
 add_test(NAME index_consistency_probe COMMAND MyEdIndexProbe)
 set_tests_properties(index_consistency_probe PROPERTIES TIMEOUT 60)
+
+add_test(NAME hierarchy_smoke COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:MyEd>" "-DMODE=--hierarchy-smoke" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_smoke.cmake")
+set_tests_properties(hierarchy_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 45)
