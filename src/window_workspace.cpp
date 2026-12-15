@@ -167,13 +167,17 @@ void Window::namedSession(bool save) {
 }
 
 void Window::closeFolder() {
+        for(int i=0;i<projects.size();++i)if(projects[i].file.isEmpty()&&projects[i].root==standaloneFolder){
+            {const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);}closeProject();return;
+        }
         standaloneFolder.clear();
         updateContext();
     }
 
 void Window::closeWorkspace() {
-        if (workspace.isEmpty()) return;
+        if (workspace.isEmpty()&&projects.isEmpty()&&workspaceRoots.isEmpty()) return;
         workspace.clear();
+        standaloneFolder.clear();
         workspaceRoots.clear(); if(rootList)rootList->clear();
         setProjects({});
     }
@@ -182,7 +186,12 @@ void Window::closeProject() {
         const auto row = projectsView.currentRow();
         if (row < 0) return;
         auto next = projects;
-        next.removeAt(row);
+        const auto removed=next.takeAt(row);
+        QStringList removedRoots=removed.folders;removedRoots.append(removed.root);
+        for(const auto &root:removedRoots){bool shared=false;for(const auto &project:next)if(project.root==root||project.folders.contains(root)){shared=true;break;}if(!shared)workspaceRoots.removeAll(root);
+            const auto relative=QDir(root).relativeFilePath(standaloneFolder);
+            if(!standaloneFolder.isEmpty()&&relative!=".."&&!relative.startsWith("../")&&!QDir::isAbsolutePath(relative))standaloneFolder.clear();
+        }
         setProjects(next, qMin(row, int(next.size()) - 1));
     }
 
@@ -495,7 +504,7 @@ void Window::setProjects(const QList<Project> &next, int row) {
 void Window::updateContext() {
         const int row = projectsView.currentRow();
         if (closeFolderAction) closeFolderAction->setEnabled(!standaloneFolder.isEmpty());
-        if (closeWorkspaceAction) closeWorkspaceAction->setEnabled(!workspace.isEmpty());
+        if (closeWorkspaceAction) closeWorkspaceAction->setEnabled(!workspace.isEmpty()||!projects.isEmpty()||!workspaceRoots.isEmpty());
         if (closeProjectAction) closeProjectAction->setEnabled(row >= 0);
         activeRoot = !standaloneFolder.isEmpty() ? rootForFile(QDir(standaloneFolder).filePath("__myed_context__")) : row >= 0 ? projects[row].root : workspaceRoots.value(0);
         const auto explorerFolder=standaloneFolder.isEmpty()?activeRoot:standaloneFolder;
