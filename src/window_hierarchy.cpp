@@ -129,6 +129,7 @@ QJsonArray Window::temporaryProjectDefinitions(const QDir &anchor) const {
 }
 void Window::restoreTemporaryProjects(const QJsonArray &definitions, const QDir &anchor) {
     auto next = projects;
+    bool changed = false;
     for (const auto &value : definitions) {
         const auto data = value.toObject();
         if (!data.value("root").isString() || data.value("root").toString().isEmpty())
@@ -137,27 +138,34 @@ void Window::restoreTemporaryProjects(const QJsonArray &definitions, const QDir 
             QFileInfo(anchor.absoluteFilePath(data.value("root").toString())).canonicalFilePath();
         if (!QFileInfo(root).isDir())
             continue;
+        Project incoming{{},
+                         data.value("name").toString(QFileInfo(root).fileName()),
+                         root,
+                         {},
+                         data.value("virtualFolders").toObject()};
+        for (const auto &value : data.value("folders").toArray()) {
+            const auto folder = QFileInfo(anchor.absoluteFilePath(value.toString())).canonicalFilePath();
+            if (QFileInfo(folder).isDir() && folder != root && !incoming.folders.contains(folder))
+                incoming.folders.append(folder);
+        }
         bool duplicate = false;
-        for (const auto &project : next)
-            if (project.root == root) {
+        for (auto &existing : next)
+            if (existing.root == root) {
                 duplicate = true;
+                if (existing.file.isEmpty()) {
+                    existing = incoming;
+                    changed = true;
+                }
                 break;
             }
-        if (duplicate)
-            continue;
-        Project project{{},
-                        data.value("name").toString(QFileInfo(root).fileName()),
-                        root,
-                        {},
-                        data.value("virtualFolders").toObject()};
-        for (const auto &folder : data.value("folders").toArray()) {
-            const auto path = QFileInfo(anchor.absoluteFilePath(folder.toString())).canonicalFilePath();
-            if (QFileInfo(path).isDir() && path != root && !project.folders.contains(path))
-                project.folders.append(path);
+        if (!duplicate) {
+            next.append(incoming);
+            changed = true;
         }
-        next.append(project);
+        if (!workspaceRoots.contains(root))
+            workspaceRoots.append(root);
     }
-    if (next.size() != projects.size())
+    if (changed)
         setProjects(next, projectsView.currentRow() < 0 ? 0 : projectsView.currentRow());
 }
 
@@ -662,6 +670,8 @@ void Window::refreshProperties() {
         auto *item = new QTreeWidgetItem(&propertiesView, {name, value});
         item->setToolTip(1, value);
     };
+    if (propertiesKind == "Workspace")
+        row = -1;
     add(tr("Name"), propertiesPath.isEmpty() && propertiesKind == "File" ? tr("Untitled") : info.fileName());
     add(tr("Kind"), propertiesKind);
     add(tr("Path"), propertiesPath);
@@ -670,7 +680,9 @@ void Window::refreshProperties() {
     add(tr("Project definition"),
         row >= 0 ? (projects[row].file.isEmpty() ? tr("Temporary — no .edx file") : projects[row].file)
                  : QString());
-    add(tr("Root"), row >= 0 ? projects[row].root : activeRoot);
+    add(tr("Root"), propertiesKind == "Workspace" ? (info.isDir() ? propertiesPath : info.absolutePath())
+                    : row >= 0                    ? projects[row].root
+                                                  : activeRoot);
     add(tr("Projects in workspace"), QString::number(projects.size()));
     if (info.exists()) {
         add(tr("Exists"), tr("Yes"));
@@ -736,6 +748,15 @@ bool Window::verifyHierarchy(QApplication &app) {
     if (!loadWorkspace(dir.filePath("saved.edw"), false))
         return false;
     valid = valid && projects.size() == 2 && projects[0].virtualFolders.contains("Shared");
+    auto sessionDefinitions = definitions;
+    auto sessionProject = sessionDefinitions[0].toObject();
+    sessionProject.insert("name", "Session override");
+    sessionProject.insert("folders", QJsonArray{"two"});
+    sessionDefinitions[0] = sessionProject;
+    restoreTemporaryProjects(sessionDefinitions, dir);
+    valid = valid && projects.size() == 2 && projects[0].name == "Session override" &&
+            projects[0].folders == QStringList{dir.filePath("two")};
+    restoreTemporaryProjects(definitions, dir);
     projects.clear();
     projectsView.clear();
     restoreTemporaryProjects(definitions, dir);

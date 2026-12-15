@@ -60,7 +60,7 @@ void Window::restoreSession(bool manual) {
         const int projectRow = settings.value("activeProjectRow", projectsView.currentRow()).toInt();
         if (projectRow >= 0 && projectRow < projectsView.count()) projectsView.setCurrentRow(projectRow);
         if(workspaceRoots.isEmpty()){workspaceRoots=settings.value("workspace/roots").toStringList();if(rootList){rootList->clear();rootList->addItems(workspaceRoots);}}
-        if(workspace.isEmpty())restoreTemporaryProjects(QJsonArray::fromVariantList(settings.value("workspace/temporaryProjects").toList()),QDir(QDir::rootPath()));
+        restoreTemporaryProjects(QJsonArray::fromVariantList(settings.value("workspace/temporaryProjects").toList()),QDir(QDir::rootPath()));
         if(projects.isEmpty()){const auto roots=workspaceRoots;for(const auto &root:roots)openFolderContext(root,0);}
         if(projects.isEmpty()&&QFileInfo(folder).isDir())openFolderContext(folder,0);
         const auto activeProject=settings.value("activeProjectRoot").toString();for(int i=0;i<projects.size();++i)if(projects[i].root==activeProject){const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);break;}
@@ -157,7 +157,7 @@ void Window::namedSession(bool save) {
         }
         setProjects(restored, 0);
     }
-    if(workspace.isEmpty())restoreTemporaryProjects(QJsonArray::fromVariantList(state.value("temporaryProjects").toList()),QDir(QDir::rootPath()));
+    restoreTemporaryProjects(QJsonArray::fromVariantList(state.value("temporaryProjects").toList()),QDir(QDir::rootPath()));
     const int row = state.value("activeProjectRow", -1).toInt();
     if (row >= 0 && row < projectsView.count()) projectsView.setCurrentRow(row);
     for(int i=0;i<projects.size();++i)if(projects[i].root==state.value("activeProjectRoot").toString()){const QSignalBlocker block(&projectsView);projectsView.setCurrentRow(i);break;}
