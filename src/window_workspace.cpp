@@ -497,13 +497,14 @@ void Window::updateContext() {
         if (closeFolderAction) closeFolderAction->setEnabled(!standaloneFolder.isEmpty());
         if (closeWorkspaceAction) closeWorkspaceAction->setEnabled(!workspace.isEmpty());
         if (closeProjectAction) closeProjectAction->setEnabled(row >= 0);
-        activeRoot = !standaloneFolder.isEmpty() ? standaloneFolder : row >= 0 ? projects[row].root : workspaceRoots.value(0);
+        activeRoot = !standaloneFolder.isEmpty() ? rootForFile(QDir(standaloneFolder).filePath("__myed_context__")) : row >= 0 ? projects[row].root : workspaceRoots.value(0);
+        const auto explorerFolder=standaloneFolder.isEmpty()?activeRoot:standaloneFolder;
         if (activeRoot.isEmpty()) {
             tree.setRootIndex({});
             tree.setEnabled(false);
         } else {
             tree.setEnabled(true);
-            tree.setRootIndex(model.setRootPath(activeRoot));
+            tree.setRootIndex(model.setRootPath(explorerFolder));
 
         }
         workspaceView.clear();
@@ -542,8 +543,8 @@ void Window::updateContext() {
         if(folderContextLabel) {
             QString owner=tr("Temporary project");
             for(const auto &project:projects)if(project.root==activeRoot || project.folders.contains(activeRoot)){owner=project.name;break;}
-            folderContextLabel->setText(tr("Project: %1\nFolder: %2").arg(owner,activeRoot.isEmpty()?tr("None"):activeRoot));
-            folderContextLabel->setToolTip(activeRoot);
+            folderContextLabel->setText(tr("Project: %1\nFolder: %2").arg(owner,explorerFolder.isEmpty()?tr("None"):explorerFolder));
+            folderContextLabel->setToolTip(explorerFolder);
         }
         refreshProperties();
         refreshTaskExplorer();

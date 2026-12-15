@@ -28,8 +28,18 @@ void Window::addFolderToProject(const QString &path) {
     if (!QFileInfo(folder).isDir())
         return;
     auto project = projects[row];
-    if (folder == project.root || project.folders.contains(folder)) {standaloneFolder=folder;updateContext();return;}
-    if(project.file.isEmpty()) { project.folders.append(folder);projects[row]=project;standaloneFolder=folder;updateContext();return; }
+    if (folder == project.root || project.folders.contains(folder)) {
+        standaloneFolder = folder;
+        updateContext();
+        return;
+    }
+    if (project.file.isEmpty()) {
+        project.folders.append(folder);
+        projects[row] = project;
+        standaloneFolder = folder;
+        updateContext();
+        return;
+    }
     auto data = loadObject(project.file);
     if (data.isEmpty()) {
         problem(tr("Invalid project definition."));
@@ -75,28 +85,10 @@ void Window::setupExplorerActions() {
                 openFile(path);
             });
         menu.addAction(tr("New File…"), this, [this, folder] {
-            bool ok = false;
-            const auto name =
-                QInputDialog::getText(this, tr("New File"), tr("File name"), QLineEdit::Normal, {}, &ok);
-            if (!ok || name.isEmpty() || QFileInfo(name).fileName() != name || name == "." || name == "..")
-                return;
-            const auto output = QDir(folder).filePath(name);
-            QFile file(output);
-            if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-                problem(tr("Cannot create file; it may already exist."));
-                return;
-            }
-            file.close();
-            openFile(output);
+            newExplorerEntry(folder, false);
         });
         menu.addAction(tr("New Folder…"), this, [this, folder] {
-            bool ok = false;
-            const auto name =
-                QInputDialog::getText(this, tr("New Folder"), tr("Folder name"), QLineEdit::Normal, {}, &ok);
-            if (!ok || name.isEmpty() || QFileInfo(name).fileName() != name || name == "." || name == "..")
-                return;
-            if (QFileInfo::exists(QDir(folder).filePath(name)) || !QDir(folder).mkdir(name))
-                problem(tr("Cannot create folder."));
+            newExplorerEntry(folder, true);
         });
         menu.addSeparator();
         menu.addAction(tr("Copy Path"), this, [path] {
@@ -175,7 +167,11 @@ void Window::setupExplorerActions() {
                     problem(tr("Could not move to trash. No permanent deletion was attempted."));
             });
         }
-        menu.addAction(tr("Properties"),this,[this,path]{showProperties(path,QFileInfo(path).isDir()?"Folder":"File");propertiesDock->show();propertiesDock->raise();});
+        menu.addAction(tr("Properties"), this, [this, path] {
+            showProperties(path, QFileInfo(path).isDir() ? "Folder" : "File");
+            propertiesDock->show();
+            propertiesDock->raise();
+        });
         menu.exec(tree.viewport()->mapToGlobal(point));
     });
     projectsView.setContextMenuPolicy(Qt::CustomContextMenu);
@@ -354,4 +350,25 @@ void Window::setupExplorerActions() {
             menu.exec(view->viewport()->mapToGlobal(point));
         });
     }
+}
+
+void Window::newExplorerEntry(const QString &folder, bool directory) {
+    bool ok = false;
+    const auto name = QInputDialog::getText(this, directory ? tr("New Folder") : tr("New File"), tr("Name"),
+                                            QLineEdit::Normal, {}, &ok);
+    if (!ok || name.isEmpty() || name == "." || name == ".." || QFileInfo(name).fileName() != name)
+        return;
+    const auto path = QDir(folder).filePath(name);
+    if (directory) {
+        if (QFileInfo::exists(path) || !QDir(folder).mkdir(name))
+            problem(tr("Cannot create folder."));
+        return;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        problem(tr("Cannot create file; existing files are preserved."));
+        return;
+    }
+    file.close();
+    openFile(path);
 }

@@ -19,10 +19,13 @@ QString Window::rootForFile(const QString &path) const {
         roots.append(project.root);
         roots.append(project.folders);
     }
-    if (!standaloneFolder.isEmpty())
-        roots.append(standaloneFolder);
-    if (!activeRoot.isEmpty())
-        roots.append(activeRoot);
+    const auto addLooseRoot=[&roots](const QString &candidate){
+        if(candidate.isEmpty())return;
+        for(const auto &root:roots){const auto relative=QDir(root).relativeFilePath(candidate);if(relative!=".."&&!relative.startsWith("../")&&!QDir::isAbsolutePath(relative))return;}
+        roots.append(candidate);
+    };
+    addLooseRoot(standaloneFolder);
+    addLooseRoot(activeRoot);
     QString result;
     for (const auto &root : roots) {
         const auto relative = QDir(root).relativeFilePath(path);

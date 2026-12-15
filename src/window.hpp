@@ -86,6 +86,7 @@ private:
     quint64 hierarchyJobSerial = 0;
     int propertiesProject = -1;
     void materializeProject(int project);
+    void newExplorerEntry(const QString &folder, bool directory);
     void setupHierarchy();
     void rebuildHierarchy();
     void populateHierarchyFolder(QTreeWidgetItem *item);

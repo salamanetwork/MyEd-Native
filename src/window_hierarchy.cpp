@@ -218,13 +218,20 @@ void Window::setupHierarchy() {
                 showProperties(item->data(0, PathRole).toString(), item->data(0, KindRole).toString(),
                                item->data(0, ProjectRole).toInt());
         });
-        const auto activate = [this](QTreeWidgetItem *item) {
+        const auto activate = [this](QTreeWidgetItem *item, bool reveal) {
             if (!item)
                 return;
             const auto path = item->data(0, PathRole).toString(), kind = item->data(0, KindRole).toString();
             const int row = item->data(0, ProjectRole).toInt();
             if (kind == "File") {
                 openFile(path);
+                if (reveal) {
+                    standaloneFolder = QFileInfo(path).absolutePath();
+                    updateContext();
+                    tree.setCurrentIndex(model.index(path));
+                    folderDock->show();
+                    folderDock->raise();
+                }
                 return;
             }
             if (kind != "Folder" && kind != "Project")
@@ -248,33 +255,66 @@ void Window::setupHierarchy() {
                         populateHierarchyFolder(*it);
                         break;
                     }
-            folderDock->show();
-            folderDock->raise();
+            if (reveal) {
+                folderDock->show();
+                folderDock->raise();
+            }
             showProperties(path, kind, row);
         };
         connect(view, &QTreeWidget::itemClicked, this, [activate](QTreeWidgetItem *item, int) {
             if (item->data(0, KindRole).toString() == "Project")
-                activate(item);
+                activate(item, false);
         });
         connect(view, &QTreeWidget::itemActivated, this, [activate](QTreeWidgetItem *item, int) {
-            activate(item);
+            activate(item, false);
         });
         view->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(
             view, &QWidget::customContextMenuRequested, this, [this, view, activate](const QPoint &point) {
                 auto *item = view->itemAt(point);
-                if (!item)
+                QMenu menu(view);
+                menu.addAction(tr("Open / Add Folder…"), this, [this] {
+                    const auto path = QFileDialog::getExistingDirectory(this, tr("Open Folder"));
+                    if (!path.isEmpty())
+                        openFolderContext(path);
+                });
+                menu.addAction(tr("Add Project…"), this, [this] {
+                    const auto path = QFileDialog::getOpenFileName(this, tr("Add Project"), activeRoot,
+                                                                   tr("MyEd Project (*.edx)"));
+                    if (path.isEmpty())
+                        return;
+                    const auto project = readProject(path);
+                    if (project.root.isEmpty()) {
+                        problem(tr("Invalid project."));
+                        return;
+                    }
+                    for (int i = 0; i < projects.size(); ++i)
+                        if (projects[i].file == project.file) {
+                            projectsView.setCurrentRow(i);
+                            return;
+                        }
+                    auto next = projects;
+                    next.append(project);
+                    setProjects(next, next.size() - 1);
+                });
+                if (view == &workspaceHierarchy)
+                    menu.addAction(tr("Save Workspace…"), this, [this] {
+                        saveWorkspace();
+                    });
+                if (!item) {
+                    menu.exec(view->viewport()->mapToGlobal(point));
                     return;
+                }
                 view->setCurrentItem(item);
                 const auto path = item->data(0, PathRole).toString(),
                            kind = item->data(0, KindRole).toString();
                 const int project = item->data(0, ProjectRole).toInt();
                 const auto key = identity(item);
-                QMenu menu(view);
+                menu.addSeparator();
                 menu.addAction(tr("Open / Reveal in File Explorer"), this, [view, key, activate] {
                     for (QTreeWidgetItemIterator it(view); *it; ++it)
                         if (identity(*it) == key) {
-                            activate(*it);
+                            activate(*it, true);
                             return;
                         }
                 });
@@ -286,6 +326,36 @@ void Window::setupHierarchy() {
                     propertiesDock->show();
                     propertiesDock->raise();
                 });
+                if (kind == "Folder" || kind == "Project" || kind == "File") {
+                    const auto folder = kind == "File" ? QFileInfo(path).absolutePath() : path;
+                    menu.addAction(tr("New File…"), this, [this, folder] {
+                        newExplorerEntry(folder, false);
+                    });
+                    menu.addAction(tr("New Folder…"), this, [this, folder] {
+                        newExplorerEntry(folder, true);
+                    });
+                }
+                if (project >= 0 && project < projects.size() && projects[project].folders.contains(path))
+                    menu.addAction(tr("Remove Folder Reference"), this, [this, project, path] {
+                        if (project >= projects.size())
+                            return;
+                        auto &p = projects[project];
+                        auto folders = p.folders;
+                        folders.removeAll(path);
+                        if (!p.file.isEmpty()) {
+                            auto data = loadObject(p.file);
+                            QJsonArray entries;
+                            for (const auto &folder : folders)
+                                entries.append(QFileInfo(p.file).dir().relativeFilePath(folder));
+                            data.insert("folders", entries);
+                            if (!writeDefinition(p.file, data))
+                                return;
+                        }
+                        p.folders = folders;
+                        if (standaloneFolder == path || standaloneFolder.startsWith(path + "/"))
+                            standaloneFolder.clear();
+                        updateContext();
+                    });
                 if (project >= 0 && project < projects.size()) {
                     menu.addAction(tr("Add Folder to This Project…"), this, [this, project] {
                         const auto path = QFileDialog::getExistingDirectory(this, tr("Add Folder"));
@@ -688,6 +758,12 @@ bool Window::verifyHierarchy(QApplication &app) {
         QThread::msleep(5);
     }
     valid = valid && found;
+    for (QTreeWidgetItemIterator it(&projectHierarchy); *it; ++it)
+        if ((*it)->data(0, PathRole).toString() == dir.filePath("one/sub")) {
+            projectHierarchy.itemActivated(*it, 0);
+            valid = valid && activeRoot == projects[0].root && model.rootPath() == dir.filePath("one/sub");
+            break;
+        }
     if (projectHierarchy.topLevelItemCount() > 1) {
         projectHierarchy.itemClicked(projectHierarchy.topLevelItem(1), 0);
         valid = valid && activeRoot == projects[1].root;
